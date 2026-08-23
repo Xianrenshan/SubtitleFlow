@@ -12,7 +12,7 @@ async def init_db():
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
 
-    # 🆕 迁移：为已有数据库添加 file_size 列
+    # 迁移：为已有数据库添加 file_size 列
     try:
         await conn.execute(text("ALTER TABLE tasks ADD COLUMN file_size INTEGER"))
     except Exception:
@@ -50,7 +50,6 @@ async def delete_old_tasks(hours: int) -> int:
 
 # ========== 历史查询 & 删除 ==========
 async def get_all_tasks(status: str = None, page: int = 1, page_size: int = 20, search: str = None):
-    """分页查询任务，支持状态筛选（逗号分隔多个状态）和文件名搜索"""
     async with AsyncSessionLocal() as session:
         stmt = select(TaskDB).order_by(TaskDB.created_at.desc())
         
@@ -59,7 +58,6 @@ async def get_all_tasks(status: str = None, page: int = 1, page_size: int = 20, 
             if statuses:
                 stmt = stmt.where(TaskDB.status.in_(statuses))
                 
-        # 🆕 新增：文件名模糊搜索
         if search:
             stmt = stmt.where(TaskDB.original_filename.like(f"%{search}%"))
             
@@ -88,7 +86,6 @@ async def delete_tasks_by_ids(task_ids: list):
 
 # ==================== 裁剪记录数据库操作 ====================
 async def get_crops(task_id: str):
-    """获取某任务的所有裁剪版本（按创建时间倒序）"""
     async with AsyncSessionLocal() as session:
         result = await session.execute(
             select(CropRecord)
@@ -98,7 +95,6 @@ async def get_crops(task_id: str):
         return result.scalars().all()
 
 async def get_crop(crop_id: str) -> CropRecord | None:
-    """获取单个裁剪记录"""
     async with AsyncSessionLocal() as session:
         result = await session.execute(select(CropRecord).where(CropRecord.crop_id == crop_id))
         return result.scalar_one_or_none()
@@ -118,4 +114,40 @@ async def update_crop(crop_id: str, **kwargs) -> None:
 async def delete_crop(crop_id: str) -> None:
     async with AsyncSessionLocal() as session:
         await session.execute(delete(CropRecord).where(CropRecord.crop_id == crop_id))
+        await session.commit()
+
+# ==================== 新增队列专用函数 ====================
+async def get_oldest_pending() -> TaskDB | None:
+    """按 created_at 升序取第一个 pending 任务"""
+    async with AsyncSessionLocal() as session:
+        result = await session.execute(
+            select(TaskDB)
+            .where(TaskDB.status == "pending")
+            .order_by(TaskDB.created_at.asc())
+            .limit(1)
+        )
+        return result.scalar_one_or_none()
+
+async def get_all_pending_except(task_id: str) -> list[TaskDB]:
+    """获取除指定 task_id 外的所有 pending 任务"""
+    async with AsyncSessionLocal() as session:
+        result = await session.execute(
+            select(TaskDB)
+            .where(TaskDB.status == "pending", TaskDB.task_id != task_id)
+            .order_by(TaskDB.created_at.asc())
+        )
+        return result.scalars().all()
+
+async def bulk_fail_pending(task_ids: list[str], error_message: str) -> None:
+    """批量将任务状态更新为 failed，并写入错误信息"""
+    if not task_ids:
+        return
+    async with AsyncSessionLocal() as session:
+        stmt = update(TaskDB).where(TaskDB.task_id.in_(task_ids)).values(
+            status="failed",
+            error_message=error_message,
+            progress=0,
+            current_step="已终止"
+        )
+        await session.execute(stmt)
         await session.commit()

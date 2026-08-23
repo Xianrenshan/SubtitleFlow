@@ -8,7 +8,7 @@ import { useUpload } from './modules/useUpload.js';
 import { useHistory } from './modules/useHistory.js';
 import { useCrop } from './modules/useCrop.js';
 
-const { ref, reactive, onMounted, onUnmounted, defineAsyncComponent, provide, inject } = window.Vue;
+const { ref, reactive, onMounted, onUnmounted, defineAsyncComponent, provide, inject, watch, computed } = window.Vue;
 
 /* ==================== 1. 动态读取外部 HTML 的组件声明 ==================== */
 
@@ -72,7 +72,6 @@ const app = window.Vue.createApp({
         const etaSec = ref(null);
         const skippedWhisper = ref(false);
 
-        let pollingTimer = null;
         let elapsedTimer = null;
         let stepStartTime = null;
 
@@ -84,40 +83,7 @@ const app = window.Vue.createApp({
             { label: '字幕压制', active: false, completed: false },
         ]);
 
-        /* ========== 任务全局状态轮询 ========== */
-        const startPolling = (taskId) => {
-            stopPolling();
-            pollingTimer = setInterval(async () => {
-                try {
-                    const res = await fetch('/api/task/' + taskId);
-                    const t = await res.json();
-                    if (!res.ok) throw new Error(t.detail);
-                    task.value = t;
-                    updateSteps(t.current_step);
-                    if (t.step_started_at) {
-                        stepStartTime = new Date(t.step_started_at + 'Z').getTime();
-                        startElapsedTimer(stepStartTime);
-                    }
-                    etaSec.value = t.eta_sec ?? null;
-                    if (t.status === 'success' || t.status === 'failed') { 
-                        stopPolling(); 
-                        stopElapsedTimer(); 
-                        fetchHistory(); 
-                    }
-                } catch (e) { 
-                    console.error('轮询出错', e); 
-                }
-            }, 1500);
-        };
-
-        const stopPolling = () => { 
-            if (pollingTimer) clearInterval(pollingTimer); 
-        };
-
-        const stopElapsedTimer = () => { 
-            if (elapsedTimer) clearInterval(elapsedTimer); 
-        };
-
+        /* ========== 步骤更新 ========== */
         const updateSteps = (current) => {
             const map = { '格式转换': 0, '生成ASR提示词': 1, '语音识别': 2, '分析与翻译': 3, '压制字幕': 4 };
             const idx = map[current];
@@ -130,46 +96,110 @@ const app = window.Vue.createApp({
                 steps[3].active = true;
             } else {
                 skippedWhisper.value = false;
-                steps.forEach((s, i) => { 
-                    s.active = (i === idx); 
-                    s.completed = (i < idx); 
+                steps.forEach((s, i) => {
+                    s.active = (i === idx);
+                    s.completed = (i < idx);
                 });
             }
-            if (!current || current === '完成' || current === '全部完成') { 
-                steps.forEach(s => { s.active = false; s.completed = true; }); 
+            if (!current || current === '完成' || current === '全部完成') {
+                steps.forEach(s => { s.active = false; s.completed = true; });
             }
         };
 
+        /* ========== 计时器控制 ========== */
         const startElapsedTimer = (startTs) => {
             stopElapsedTimer();
-            elapsedTimer = setInterval(() => { 
-                elapsedSec.value = (Date.now() - startTs) / 1000; 
+            stepStartTime = startTs;
+            elapsedTimer = setInterval(() => {
+                if (stepStartTime) {
+                    elapsedSec.value = (Date.now() - stepStartTime) / 1000;
+                }
             }, 200);
         };
 
-        const resetMain = () => { 
-            task.value = null; 
-            elapsedSec.value = 0; 
-            etaSec.value = null; 
-            skippedWhisper.value = false; 
-            
-            // 响应修改子模块中的上传状态
-            fileList.value = [];
-            selectedFile.value = null;
-            advancedCollapsed.value = false;
-            subtitleFile.value = null;
-            subtitleFileList.value = [];
-            
-            steps.forEach(s => { s.active = false; s.completed = false; }); 
+        const stopElapsedTimer = () => {
+            if (elapsedTimer) {
+                clearInterval(elapsedTimer);
+                elapsedTimer = null;
+            }
+        };
+
+        /* ========== 监听 task 变化，自动更新 UI 副作用 ========== */
+        watch(task, (newTask) => {
+            if (!newTask) {
+                // task 被清空
+                stopElapsedTimer();
+                elapsedSec.value = 0;
+                etaSec.value = null;
+                steps.forEach(s => { s.active = false; s.completed = false; });
+                return;
+            }
+
+            // 更新步骤
+            if (newTask.current_step) {
+                updateSteps(newTask.current_step);
+            }
+
+            // 更新 ETA
+            etaSec.value = newTask.eta_sec ?? null;
+
+            // 更新计时器
+            if (newTask.status === 'processing' || newTask.status === 'pending') {
+                if (newTask.step_started_at) {
+                    const startTs = new Date(newTask.step_started_at + 'Z').getTime();
+                    if (!isNaN(startTs)) {
+                        startElapsedTimer(startTs);
+                    }
+                }
+            } else if (newTask.status === 'success' || newTask.status === 'failed') {
+                stopElapsedTimer();
+                // 如果还有 step_elapsed_sec，保留显示
+                if (newTask.step_elapsed_sec) {
+                    elapsedSec.value = newTask.step_elapsed_sec;
+                }
+            }
+
+            // 如果任务完成，清空轮询资源（但轮询由 useUpload 管理，这里只处理 UI）
+            if (newTask.status === 'success' || newTask.status === 'failed') {
+                // 不停止轮询，由 useUpload 自行判断
+            }
+        }, { deep: true });
+
+        /* ========== 重置主界面 ========== */
+        const resetMain = () => {
+            task.value = null;
+            elapsedSec.value = 0;
+            etaSec.value = null;
+            skippedWhisper.value = false;
+            stopElapsedTimer();
+
+            // 重置上传相关状态（由 useUpload 管理）
+            // 这些变量在 useUpload 中，通过 inject 获取后无法直接重置
+            // 通过 uploadModule 暴露的方法来重置
+            if (uploadModule) {
+                uploadModule.selectedFiles.value = [];
+                uploadModule.fileList.value = [];
+                uploadModule.subtitleFile.value = null;
+                uploadModule.subtitleFileList.value = [];
+                uploadModule.advancedCollapsed.value = false;
+                // 注意：不清理 batchTasks，让用户可以在历史中查看
+            }
+
+            steps.forEach(s => { s.active = false; s.completed = false; });
         };
 
         /* ========== 组合式业务逻辑装配 ========== */
         const configModule = useConfig();
-        const uploadModule = useUpload(task, startPolling);
-        const historyModule = useHistory(task, steps, startPolling, resetMain, activeTab);
+
+        // useUpload 只接收 task，不再接收 startPolling
+        const uploadModule = useUpload(task);
+
+        // 将 uploadModule 暴露给 resetMain 使用
+        let uploadModuleRef = uploadModule;
+
+        const historyModule = useHistory(task, steps, null, resetMain, activeTab);
         const cropModule = useCrop(historyModule.fetchHistory, historyModule.historyTasks);
 
-        const { fileList, selectedFile, advancedCollapsed, subtitleFile, subtitleFileList } = uploadModule;
         const { fetchHistory } = historyModule;
 
         // 全局依赖注入：拼装所有需要被组件模板访问的数据与接口
@@ -190,42 +220,78 @@ const app = window.Vue.createApp({
             ...cropModule
         };
 
+        // 修复 resetMain 对 uploadModule 的引用
+        const originalResetMain = resetMain;
+        rootState.resetMain = () => {
+            originalResetMain();
+        };
+
         provide('store', rootState);
 
         onMounted(async () => {
             await uploadDB.init();
             await uploadModule.loadPendingUploads();
-            fetchHistory();
-            configModule.loadConfig();
-            window.addEventListener('beforeunload', uploadModule.handleBeforeUnload);
 
-            // 自动检测并加载后台运行中的任务
+            // ========== 自动检测并恢复运行中的任务 ==========
             try {
-                const activeRes = await fetch('/api/tasks?status=pending,processing&page=1&page_size=1');
+                const activeRes = await fetch('/api/tasks?status=pending,processing&page=1&page_size=100');
                 if (activeRes.ok) {
                     const data = await activeRes.json();
                     if (data.tasks && data.tasks.length > 0) {
-                        const activeTask = data.tasks[0];
-                        task.value = {
-                            task_id: activeTask.task_id,
-                            status: activeTask.status,
-                            current_step: activeTask.current_step || '准备开始',
-                            step_progress: activeTask.progress || 0
-                        };
+                        // 使用 restoreTasksAndPoll 恢复任务并启动轮询
+                        await uploadModule.restoreTasksAndPoll(data.tasks);
                         activeTab.value = 'main';
-                        startPolling(activeTask.task_id);
+
+                        // 初始化 task 为第一个 processing 任务
+                        const processingTask = data.tasks.find(t => t.status === 'processing');
+                        if (processingTask) {
+                            // 通过轮询会自然更新 task，这里先设置一个初始值
+                            task.value = {
+                                task_id: processingTask.task_id,
+                                status: processingTask.status,
+                                current_step: processingTask.current_step || '准备开始',
+                                step_progress: processingTask.progress || 0
+                            };
+                            // 如果有 step_started_at，启动计时器
+                            if (processingTask.step_started_at) {
+                                const startTs = new Date(processingTask.step_started_at + 'Z').getTime();
+                                if (!isNaN(startTs)) {
+                                    startElapsedTimer(startTs);
+                                }
+                            }
+                        } else {
+                            // 如果没有 processing，取第一个 pending
+                            const pendingTask = data.tasks.find(t => t.status === 'pending');
+                            if (pendingTask) {
+                                task.value = {
+                                    task_id: pendingTask.task_id,
+                                    status: pendingTask.status,
+                                    current_step: pendingTask.current_step || '等待中',
+                                    step_progress: pendingTask.progress || 0
+                                };
+                            }
+                        }
                     }
                 }
             } catch (e) {
                 console.warn('自动检测后台任务失败:', e);
             }
+
+            // 加载历史
+            fetchHistory();
+            configModule.loadConfig();
+
+            window.addEventListener('beforeunload', uploadModule.handleBeforeUnload);
         });
 
-        onUnmounted(() => { 
-            stopPolling(); 
-            stopElapsedTimer(); 
-            cropModule.clearCropPolling(); 
-            window.removeEventListener('beforeunload', uploadModule.handleBeforeUnload); 
+        onUnmounted(() => {
+            stopElapsedTimer();
+            // 清理轮询
+            if (uploadModule && uploadModule.clearPolling) {
+                uploadModule.clearPolling();
+            }
+            cropModule.clearCropPolling();
+            window.removeEventListener('beforeunload', uploadModule.handleBeforeUnload);
         });
 
         return {

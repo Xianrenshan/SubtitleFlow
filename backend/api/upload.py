@@ -10,11 +10,11 @@ import pysubs2
 
 from backend.config import backend_config, PROJECT_ROOT
 from backend.database import create_task, get_task
-from backend.tasks import start_pipeline
+# 不再导入 start_pipeline
 
 router = APIRouter()
 
-# 🆕 支持的视频格式白名单
+# 支持的视频格式白名单
 ALLOWED_EXTENSIONS = {".mp4", ".webm", ".mkv", ".avi", ".mov", ".flv", ".ts"}
 
 # 分片大小阈值：>= 5MB 使用分片上传
@@ -24,17 +24,14 @@ CHUNK_THRESHOLD = 5 * 1024 * 1024
 # 辅助函数：文件式上传会话管理（不依赖数据库）
 # =============================================================================
 def _get_chunks_dir() -> Path:
-    """获取分片存储根目录"""
     chunks_dir = backend_config.UPLOAD_DIR / ".chunks"
     chunks_dir.mkdir(parents=True, exist_ok=True)
     return chunks_dir
 
 def _get_session_dir(upload_id: str) -> Path:
-    """获取某个上传会话的目录"""
     return _get_chunks_dir() / upload_id
 
 def _read_meta(upload_id: str) -> dict | None:
-    """读取上传会话元数据"""
     meta_path = _get_session_dir(upload_id) / "meta.json"
     if not meta_path.exists():
         return None
@@ -42,13 +39,11 @@ def _read_meta(upload_id: str) -> dict | None:
         return json.load(f)
 
 def _write_meta(upload_id: str, meta: dict):
-    """写入上传会话元数据"""
     meta_path = _get_session_dir(upload_id) / "meta.json"
     with open(meta_path, "w", encoding="utf-8") as f:
         json.dump(meta, f, ensure_ascii=False, indent=2)
 
 def _get_uploaded_chunk_indices(upload_id: str) -> list[int]:
-    """扫描磁盘获取已上传的分片索引列表"""
     session_dir = _get_session_dir(upload_id)
     if not session_dir.exists():
         return []
@@ -62,11 +57,8 @@ def _get_uploaded_chunk_indices(upload_id: str) -> list[int]:
                 pass
     return sorted(indices)
 
-# =============================================================================
-# 🆕 字幕文件校验与落盘逻辑
-# =============================================================================
+# 字幕相关辅助（保留但本次不再使用，可保留）
 def _generate_safe_base_name(filename: str) -> str:
-    """与 runner.py 中逻辑保持一致，生成安全的文件主干名"""
     stem = Path(filename).stem
     safe_stem = re.sub(r'[\\/:*?"<>|]', '_', stem)
     max_len = 50
@@ -75,26 +67,15 @@ def _generate_safe_base_name(filename: str) -> str:
     return safe_stem
 
 def _save_and_validate_subtitle(task_id: str, original_filename: str, subtitle_file: UploadFile) -> bool:
-    """
-    保存并校验字幕文件。
-    校验通过则重命名为 {safe_base_name}.srt 放入 output/{task_id}/ 目录。
-    校验失败则删除并返回 False，让系统降级回 Whisper。
-    """
     safe_base_name = _generate_safe_base_name(original_filename)
     output_dir = PROJECT_ROOT / "output" / task_id
     output_dir.mkdir(parents=True, exist_ok=True)
-    
     final_srt_path = output_dir / f"{safe_base_name}.srt"
     temp_path = output_dir / f"temp_{uuid.uuid4().hex}.srt"
-    
-    # 先写到临时文件
     with open(temp_path, "wb") as f:
         shutil.copyfileobj(subtitle_file.file, f)
-        
     try:
-        # 使用 pysubs2 校验字幕格式
         pysubs2.load(str(temp_path), encoding="utf-8")
-        # 校验通过，重命名为最终目标文件
         shutil.move(str(temp_path), str(final_srt_path))
         print(f"[upload] ✅ 字幕校验通过，已落盘: {final_srt_path}")
         return True
@@ -105,7 +86,7 @@ def _save_and_validate_subtitle(task_id: str, original_filename: str, subtitle_f
         return False
 
 # =============================================================================
-# 原始简单上传（保留兼容，增加可选 subtitle 参数）
+# 简单上传（保留兼容）
 # =============================================================================
 @router.post("/upload")
 async def upload_video(file: UploadFile = File(...), subtitle: UploadFile = File(None)):
@@ -127,18 +108,18 @@ async def upload_video(file: UploadFile = File(...), subtitle: UploadFile = File
     file_size = video_path.stat().st_size
     await create_task(task_id, str(video_path), original_filename=file.filename, file_size=file_size)
 
-    # 🆕 如果携带了字幕，先落盘校验
+    # 🆕 如果携带了字幕，先落盘校验（保留逻辑）
     if subtitle:
         _save_and_validate_subtitle(task_id, file.filename, subtitle)
 
-    # 启动后台流水线
-    import asyncio
-    asyncio.create_task(start_pipeline(task_id, video_path))
-    
+    # ❌ 删除原有的立即启动流水线代码
+    # import asyncio
+    # asyncio.create_task(start_pipeline(task_id, video_path))
+
     return {"task_id": task_id}
 
 # =============================================================================
-# 🆕 分片上传：初始化
+# 分片上传：初始化
 # =============================================================================
 class UploadInitRequest(BaseModel):
     filename: str
@@ -147,7 +128,6 @@ class UploadInitRequest(BaseModel):
 
 @router.post("/upload/init")
 async def init_upload(req: UploadInitRequest):
-    """初始化分片上传会话，返回 upload_id"""
     ext = Path(req.filename).suffix.lower()
     if not ext or ext not in ALLOWED_EXTENSIONS:
         raise HTTPException(400, f"不支持的视频格式: {ext}，支持: {', '.join(ALLOWED_EXTENSIONS)}")
@@ -174,16 +154,12 @@ async def init_upload(req: UploadInitRequest):
         "chunk_size": CHUNK_THRESHOLD,
     }
 
-# =============================================================================
-# 🆕 分片上传：上传单个分片
-# =============================================================================
 @router.post("/upload/chunk")
 async def upload_chunk(
     upload_id: str = Query(...),
     chunk_index: int = Query(...),
     chunk: UploadFile = File(...)
 ):
-    """上传单个分片"""
     meta = _read_meta(upload_id)
     if not meta:
         raise HTTPException(404, "上传会话不存在")
@@ -205,12 +181,8 @@ async def upload_chunk(
         "total_chunks": meta["total_chunks"],
     }
 
-# =============================================================================
-# 🆕 分片上传：完成上传 (增加 has_subtitle 判断)
-# =============================================================================
 @router.post("/upload/complete")
 async def complete_upload(upload_id: str = Query(...), has_subtitle: bool = Query(False)):
-    """合并分片，创建任务，启动流水线"""
     meta = _read_meta(upload_id)
     if not meta:
         raise HTTPException(404, "上传会话不存在")
@@ -245,19 +217,18 @@ async def complete_upload(upload_id: str = Query(...), has_subtitle: bool = Quer
     file_size = video_path.stat().st_size
     await create_task(task_id, str(video_path), original_filename=meta["filename"], file_size=file_size)
 
-    # 🆕 只有当不需要等待字幕上传时，才直接启动流水线
-    if not has_subtitle:
-        import asyncio
-        asyncio.create_task(start_pipeline(task_id, video_path))
+    # 如果有字幕，保存（保留逻辑）
+    # 注意：在分片场景下，字幕需要单独上传，此处不处理
+    # 但如果 has_subtitle 为 True，前端会后续调用 /upload/subtitle
+
+    # ❌ 删除原有的立即启动流水线代码
+    # import asyncio
+    # asyncio.create_task(start_pipeline(task_id, video_path))
 
     return {"task_id": task_id, "status": "ready_for_subtitle" if has_subtitle else "processing"}
 
-# =============================================================================
-# 🆕 新增接口：单独上传字幕文件并触发流水线
-# =============================================================================
 @router.post("/upload/subtitle")
 async def upload_subtitle(task_id: str = Query(...), subtitle: UploadFile = File(...)):
-    """分片上传场景下，视频合并完成后上传字幕，并在此处触发流水线"""
     task = await get_task(task_id)
     if not task:
         raise HTTPException(404, "任务不存在")
@@ -265,19 +236,15 @@ async def upload_subtitle(task_id: str = Query(...), subtitle: UploadFile = File
     # 保存并校验字幕
     _save_and_validate_subtitle(task_id, task.original_filename, subtitle)
 
-    # 启动后台流水线
-    import asyncio
-    from pathlib import Path
-    asyncio.create_task(start_pipeline(task_id, Path(task.input_video_path)))
-    
+    # ❌ 删除原有的立即启动流水线代码
+    # import asyncio
+    # from pathlib import Path
+    # asyncio.create_task(start_pipeline(task_id, Path(task.input_video_path)))
+
     return {"task_id": task_id, "status": "processing"}
 
-# =============================================================================
-# 🆕 分片上传：查询状态（用于断点续传）
-# =============================================================================
 @router.get("/upload/status/{upload_id}")
 async def upload_status(upload_id: str):
-    """查询上传会话状态，返回已上传的分片列表"""
     meta = _read_meta(upload_id)
     if not meta:
         raise HTTPException(404, "上传会话不存在")

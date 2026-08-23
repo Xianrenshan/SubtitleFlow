@@ -1,78 +1,109 @@
 /**
  * useUpload.js - 视频与字幕文件上传 Composable
+ * 支持批量上传、串行处理、分片进度累计展示
  */
 import { uploadDB } from '../db.js';
 
-const { ref, reactive } = window.Vue;
+const { ref, reactive, computed } = window.Vue;
 
 const CHUNK_SIZE = 5 * 1024 * 1024;
 const CHUNK_THRESHOLD = 5 * 1024 * 1024;
+const MAX_CONCURRENT_UPLOADS = 3;
 
-export function useUpload(task, startPolling) {
+export function useUpload(task) {
     const fileList = ref([]);
-    const selectedFile = ref(null);
+    const selectedFiles = ref([]);
     const uploading = ref(false);
     const uploadChunkProgress = reactive({ uploaded: 0, total: 0 });
     const pendingUploads = ref([]);
     const advancedCollapsed = ref(false);
     const subtitleFile = ref(null);
     const subtitleFileList = ref([]);
+    const batchTasks = ref([]);
+    const pollingTimer = ref(null);
+    const batchDialogVisible = ref(false);
 
     let isUploadingFlag = false;
+    let totalChunksSum = 0;
+    let uploadedChunksSum = 0;
 
-    const onFileChange = (file) => { 
-        selectedFile.value = file.raw; 
-        fileList.value = [file]; 
-    };
-    
-    const onSubtitleChange = (file) => { 
-        subtitleFile.value = file.raw; 
-        subtitleFileList.value = [file]; 
-    };
-
-    const uploadVideo = async () => {
-        if (!selectedFile.value) return;
-        uploading.value = true;
-        isUploadingFlag = true;
-        uploadChunkProgress.uploaded = 0;
-        uploadChunkProgress.total = 0;
-        try {
-            const file = selectedFile.value;
-            if (file.size >= CHUNK_THRESHOLD) { 
-                await chunkedUpload(file); 
-            } else { 
-                await simpleUpload(file); 
-            }
-        } catch (e) { 
-            window.ElementPlus.ElMessage.error('上传失败: ' + e.message); 
-        } finally { 
-            uploading.value = false; 
-            isUploadingFlag = false; 
-            uploadChunkProgress.uploaded = 0; 
-            uploadChunkProgress.total = 0; 
+    // 计算当前批次索引（第一个 processing 任务的序号）
+    const currentBatchIndex = computed(() => {
+        const idx = batchTasks.value.findIndex(t => t.status === 'processing');
+        if (idx !== -1) return idx + 1;
+        // 如果全部完成，显示最后一个完成的任务索引
+        const completed = batchTasks.value.filter(t => t.status === 'success' || t.status === 'failed');
+        if (completed.length === batchTasks.value.length && batchTasks.value.length > 0) {
+            return batchTasks.value.length;
         }
+        // 否则显示第一个非完成的任务
+        const firstPending = batchTasks.value.findIndex(t => t.status === 'pending' || t.status === 'uploading');
+        if (firstPending !== -1) return firstPending + 1;
+        return 1;
+    });
+
+    const totalBatchCount = computed(() => batchTasks.value.length);
+
+    // ========== 文件选择 ==========
+    const onFileChange = (file) => {
+        // 支持多文件：将文件加入 selectedFiles 数组
+        if (file.raw) {
+            // 避免重复添加
+            const exists = selectedFiles.value.some(f => f.name === file.raw.name && f.size === file.raw.size);
+            if (!exists) {
+                selectedFiles.value.push(file.raw);
+            }
+        }
+        // 更新 fileList 用于显示
+        fileList.value = selectedFiles.value.map(f => ({ raw: f, name: f.name, size: f.size }));
     };
 
+    const removeSelectedFile = (index) => {
+        selectedFiles.value.splice(index, 1);
+        fileList.value = selectedFiles.value.map(f => ({ raw: f, name: f.name, size: f.size }));
+    };
+
+    const onSubtitleChange = (file) => {
+        subtitleFile.value = file.raw;
+        subtitleFileList.value = [file];
+    };
+
+    // ========== 分片进度累计计算 ==========
+    const updateTotalProgress = () => {
+        let total = 0;
+        let uploaded = 0;
+        for (const t of batchTasks.value) {
+            if (t.totalChunks !== undefined && t.totalChunks > 0) {
+                total += t.totalChunks;
+                uploaded += (t.uploadedChunks || 0);
+            }
+        }
+        uploadChunkProgress.total = total;
+        uploadChunkProgress.uploaded = uploaded;
+    };
+
+    // ========== 单个文件上传（简单模式） ==========
     const simpleUpload = async (file) => {
         const formData = new FormData();
         formData.append('file', file);
-        if (subtitleFile.value) { 
-            formData.append('subtitle', subtitleFile.value); 
+        if (subtitleFile.value) {
+            formData.append('subtitle', subtitleFile.value);
         }
         const res = await fetch('/api/upload', { method: 'POST', body: formData });
         const data = await res.json();
         if (!res.ok) throw new Error(data.detail || '上传失败');
-        task.value = { task_id: data.task_id, status: 'processing', step_progress: 0, current_step: '准备开始' };
-        startPolling(data.task_id);
+        return data.task_id;
     };
 
-    const chunkedUpload = async (file) => {
+    // ========== 单个文件上传（分片模式） ==========
+    const chunkedUpload = async (file, batchIndex) => {
         const totalChunks = Math.ceil(file.size / CHUNK_SIZE);
         let uploadId = null;
         let startChunk = 0;
+
+        // 检查是否有断点续传
         const allPending = await uploadDB.getAll();
         const matching = allPending.find(p => p.fileName === file.name && p.fileSize === file.size);
-        
         if (matching) {
             try {
                 const statusRes = await fetch('/api/upload/status/' + matching.uploadId);
@@ -86,94 +117,357 @@ export function useUpload(task, startPolling) {
                         console.log('[upload] 续传: 从分片 ' + startChunk + '/' + totalChunks + ' 开始');
                     }
                 }
-            } catch (e) { }
+            } catch (e) { /* ignore */ }
         }
-        
+
         if (!uploadId) {
-            const initRes = await fetch('/api/upload/init', { 
-                method: 'POST', 
-                headers: { 'Content-Type': 'application/json' }, 
-                body: JSON.stringify({ filename: file.name, file_size: file.size, total_chunks: totalChunks }) 
+            const initRes = await fetch('/api/upload/init', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ filename: file.name, file_size: file.size, total_chunks: totalChunks })
             });
             const initData = await initRes.json();
             if (!initRes.ok) throw new Error(initData.detail || '初始化上传失败');
             uploadId = initData.upload_id;
             startChunk = 0;
         }
-        
+
+        // 在 batchTasks 中记录该文件的累计分片信息
+        const taskEntry = batchTasks.value.find(t => t.filename === file.name && t.status === 'uploading');
+        if (taskEntry) {
+            taskEntry.totalChunks = totalChunks;
+            taskEntry.uploadedChunks = startChunk;
+            taskEntry.uploadId = uploadId;
+        }
+
         await uploadDB.save({ uploadId, fileName: file.name, fileSize: file.size, totalChunks, timestamp: Date.now() });
-        uploadChunkProgress.total = totalChunks;
-        uploadChunkProgress.uploaded = startChunk;
-        
+
+        // 累计总分片数（只累加一次）
+        totalChunksSum += totalChunks;
+        updateTotalProgress();
+
         for (let i = startChunk; i < totalChunks; i++) {
             const start = i * CHUNK_SIZE;
             const end = Math.min(start + CHUNK_SIZE, file.size);
             const chunkBlob = file.slice(start, end);
             const formData = new FormData();
             formData.append('chunk', chunkBlob);
-            
+
             const chunkRes = await fetch('/api/upload/chunk?upload_id=' + uploadId + '&chunk_index=' + i, { method: 'POST', body: formData });
-            if (!chunkRes.ok) { 
-                const errData = await chunkRes.json().catch(() => ({})); 
-                throw new Error(errData.detail || '分片 ' + i + ' 上传失败'); 
+            if (!chunkRes.ok) {
+                const errData = await chunkRes.json().catch(() => ({}));
+                throw new Error(errData.detail || '分片 ' + i + ' 上传失败');
             }
-            
-            uploadChunkProgress.uploaded = i + 1;
+
+            // 更新该任务的已上传分片数
+            const entry = batchTasks.value.find(t => t.uploadId === uploadId);
+            if (entry) {
+                entry.uploadedChunks = i + 1;
+            }
+            uploadedChunksSum += 1;
+            updateTotalProgress();
+
             await uploadDB.save({ uploadId, fileName: file.name, fileSize: file.size, totalChunks, timestamp: Date.now() });
         }
-        
+
         const hasSub = !!subtitleFile.value;
         const completeRes = await fetch('/api/upload/complete?upload_id=' + uploadId + '&has_subtitle=' + hasSub, { method: 'POST' });
         const completeData = await completeRes.json();
         if (!completeRes.ok) throw new Error(completeData.detail || '完成上传失败');
         await uploadDB.remove(uploadId);
-        
+
+        // 更新 batchTasks 中的任务 ID 和状态
+        const entry = batchTasks.value.find(t => t.uploadId === uploadId);
+        if (entry) {
+            entry.task_id = completeData.task_id;
+            entry.status = completeData.status === 'ready_for_subtitle' ? 'pending' : 'pending';
+            delete entry.uploadId;
+        }
+
         if (hasSub) {
             const subFormData = new FormData();
             subFormData.append('subtitle', subtitleFile.value);
             const subRes = await fetch('/api/upload/subtitle?task_id=' + completeData.task_id, { method: 'POST', body: subFormData });
-            if (!subRes.ok) { 
-                const errSub = await subRes.json().catch(() => ({})); 
-                throw new Error(errSub.detail || '字幕上传失败'); 
+            if (!subRes.ok) {
+                const errSub = await subRes.json().catch(() => ({}));
+                throw new Error(errSub.detail || '字幕上传失败');
             }
         }
-        
-        task.value = { task_id: completeData.task_id, status: 'processing', step_progress: 0, current_step: '准备开始' };
-        startPolling(completeData.task_id);
+
+        return completeData.task_id;
+    };
+
+    // ========== 单个文件上传入口 ==========
+    const uploadSingleFile = async (file, index) => {
+        // 先加入 batchTasks，状态为 uploading
+        const taskEntry = {
+            filename: file.name,
+            status: 'uploading',
+            progress: 0,
+            totalChunks: 0,
+            uploadedChunks: 0,
+            task_id: null
+        };
+        batchTasks.value.push(taskEntry);
+
+        try {
+            let taskId;
+            if (file.size >= CHUNK_THRESHOLD) {
+                taskId = await chunkedUpload(file, index);
+            } else {
+                taskId = await simpleUpload(file);
+                // 简单上传完成后，更新 batchTasks
+                const entry = batchTasks.value.find(t => t.filename === file.name && t.status === 'uploading');
+                if (entry) {
+                    entry.task_id = taskId;
+                    entry.status = 'pending';
+                }
+            }
+
+            // 更新状态为 pending（等待处理）
+            const entry = batchTasks.value.find(t => t.task_id === taskId);
+            if (entry) {
+                entry.status = 'pending';
+            }
+
+            return taskId;
+        } catch (e) {
+            // 上传失败，标记为 failed
+            const entry = batchTasks.value.find(t => t.filename === file.name && t.status === 'uploading');
+            if (entry) {
+                entry.status = 'failed';
+                entry.error = e.message;
+            }
+            throw e;
+        }
+    };
+
+    // ========== 批量上传入口 ==========
+    const uploadVideo = async () => {
+        if (!selectedFiles.value.length) {
+            window.ElementPlus.ElMessage.warning('请选择至少一个视频文件');
+            return;
+        }
+
+        // 重置累计进度
+        totalChunksSum = 0;
+        uploadedChunksSum = 0;
+        uploadChunkProgress.total = 0;
+        uploadChunkProgress.uploaded = 0;
+
+        uploading.value = true;
+        isUploadingFlag = true;
+
+        try {
+            const files = selectedFiles.value;
+            const total = files.length;
+            let completed = 0;
+
+            // 并发控制：每次最多 MAX_CONCURRENT_UPLOADS 个
+            const chunks = [];
+            for (let i = 0; i < files.length; i += MAX_CONCURRENT_UPLOADS) {
+                chunks.push(files.slice(i, i + MAX_CONCURRENT_UPLOADS));
+            }
+
+            for (const chunk of chunks) {
+                const promises = chunk.map((file, idx) => {
+                    const globalIdx = completed + idx;
+                    return uploadSingleFile(file, globalIdx);
+                });
+                await Promise.all(promises);
+                completed += chunk.length;
+            }
+
+            // 全部上传完成，启动轮询
+            if (batchTasks.value.length > 0) {
+                // 如果有 pending 任务，启动轮询
+                startPollingAll();
+            }
+
+            window.ElementPlus.ElMessage.success('所有文件上传完成，已加入处理队列');
+            await loadPendingUploads();
+
+        } catch (e) {
+            window.ElementPlus.ElMessage.error('上传失败: ' + e.message);
+        } finally {
+            uploading.value = false;
+            isUploadingFlag = false;
+            // 清空已选文件列表（保留 batchTasks 用于显示）
+            selectedFiles.value = [];
+            fileList.value = [];
+            subtitleFile.value = null;
+            subtitleFileList.value = [];
+        }
+    };
+
+    // ========== 轮询所有任务状态 ==========
+    const startPollingAll = () => {
+        if (pollingTimer.value) {
+            clearInterval(pollingTimer.value);
+            pollingTimer.value = null;
+        }
+
+        if (batchTasks.value.length === 0) return;
+
+        // 立即执行一次
+        pollAllTasks();
+
+        pollingTimer.value = setInterval(() => {
+            pollAllTasks();
+        }, 1500);
+    };
+
+    const pollAllTasks = async () => {
+        const tasks = batchTasks.value.filter(t => t.task_id && (t.status === 'pending' || t.status === 'processing'));
+        if (tasks.length === 0) {
+            // 如果没有 pending/processing 任务，检查是否全部完成
+            const allDone = batchTasks.value.every(t => t.status === 'success' || t.status === 'failed');
+            if (allDone && pollingTimer.value) {
+                clearInterval(pollingTimer.value);
+                pollingTimer.value = null;
+            }
+            // 更新 task 为当前 processing 或第一个完成的任务
+            updateCurrentTask();
+            return;
+        }
+
+        for (const t of tasks) {
+            try {
+                const res = await fetch('/api/task/' + t.task_id);
+                if (!res.ok) continue;
+                const data = await res.json();
+                // 更新 batchTasks 中的状态
+                const entry = batchTasks.value.find(e => e.task_id === t.task_id);
+                if (entry) {
+                    entry.status = data.status;
+                    entry.progress = data.step_progress || data.progress || 0;
+                    entry.current_step = data.current_step;
+                    entry.error_message = data.error_message;
+                }
+            } catch (e) {
+                console.error('轮询任务失败:', t.task_id, e);
+            }
+        }
+
+        // 更新当前显示的 task
+        updateCurrentTask();
+
+        // 检查是否所有任务都已结束
+        const allEnded = batchTasks.value.every(t => t.status === 'success' || t.status === 'failed');
+        if (allEnded && pollingTimer.value) {
+            clearInterval(pollingTimer.value);
+            pollingTimer.value = null;
+        }
+    };
+
+    const updateCurrentTask = () => {
+        // 找到第一个 processing 的任务
+        let current = batchTasks.value.find(t => t.status === 'processing');
+        if (!current) {
+            // 如果没有 processing，找第一个 pending
+            current = batchTasks.value.find(t => t.status === 'pending');
+        }
+        if (!current) {
+            // 如果全部完成，找最后一个完成的任务
+            const completed = batchTasks.value.filter(t => t.status === 'success' || t.status === 'failed');
+            if (completed.length > 0) {
+                current = completed[completed.length - 1];
+            }
+        }
+        if (current && current.task_id) {
+            // 从 /api/task 获取完整数据并更新 task
+            fetch('/api/task/' + current.task_id)
+                .then(res => res.json())
+                .then(data => {
+                    if (data && data.task_id) {
+                        task.value = data;
+                    }
+                })
+                .catch(() => {});
+        } else if (batchTasks.value.length === 0) {
+            task.value = null;
+        }
+    };
+
+    // ========== 恢复已有任务（供 app.js 调用） ==========
+    const restoreTasksAndPoll = async (tasks) => {
+        if (!tasks || tasks.length === 0) return;
+
+        const existingIds = new Set(batchTasks.value.map(t => t.task_id).filter(id => id));
+        for (const t of tasks) {
+            if (t.task_id && !existingIds.has(t.task_id)) {
+                batchTasks.value.push({
+                    task_id: t.task_id,
+                    filename: t.original_filename || t.task_id,
+                    status: t.status || 'pending',
+                    progress: t.progress || 0,
+                    current_step: t.current_step || '',
+                    error_message: t.error_message || null
+                });
+                existingIds.add(t.task_id);
+            }
+        }
+
+        if (batchTasks.value.length > 0) {
+            // 启动轮询
+            startPollingAll();
+            // 切换到主标签
+            // activeTab 由 app.js 控制，这里不直接操作
+            window.ElementPlus.ElMessage.info('已恢复 ' + batchTasks.value.length + ' 个任务');
+        }
+    };
+
+    // ========== 取消挂起上传 ==========
+    const cancelPendingUpload = async (uploadId) => {
+        await uploadDB.remove(uploadId);
         await loadPendingUploads();
     };
 
-    const cancelPendingUpload = async (uploadId) => { 
-        await uploadDB.remove(uploadId); 
-        await loadPendingUploads(); 
+    const loadPendingUploads = async () => {
+        const all = await uploadDB.getAll();
+        pendingUploads.value = all.map(p => ({ uploadId: p.uploadId, fileName: p.fileName, fileSize: p.fileSize }));
     };
 
-    const loadPendingUploads = async () => { 
-        const all = await uploadDB.getAll(); 
-        pendingUploads.value = all.map(p => ({ uploadId: p.uploadId, fileName: p.fileName, fileSize: p.fileSize })); 
+    const handleBeforeUnload = (e) => {
+        if (isUploadingFlag) {
+            e.preventDefault();
+            e.returnValue = '视频正在上传中，离开可能导致上传中断。是否继续？';
+        }
     };
 
-    const handleBeforeUnload = (e) => { 
-        if (isUploadingFlag) { 
-            e.preventDefault(); 
-            e.returnValue = '视频正在上传中，离开可能导致上传中断。是否继续？'; 
-        } 
+    // ========== 清理轮询 ==========
+    const clearPolling = () => {
+        if (pollingTimer.value) {
+            clearInterval(pollingTimer.value);
+            pollingTimer.value = null;
+        }
     };
 
     return {
+        // 状态
         fileList,
-        selectedFile,
+        selectedFiles,
         uploading,
         uploadChunkProgress,
         pendingUploads,
         advancedCollapsed,
         subtitleFile,
         subtitleFileList,
+        batchTasks,
+        batchDialogVisible,
+        currentBatchIndex,
+        totalBatchCount,
+
+        // 方法
         onFileChange,
+        removeSelectedFile,
         onSubtitleChange,
         uploadVideo,
         cancelPendingUpload,
         loadPendingUploads,
-        handleBeforeUnload
+        handleBeforeUnload,
+        restoreTasksAndPoll,
+        startPollingAll,
+        clearPolling
     };
 }
