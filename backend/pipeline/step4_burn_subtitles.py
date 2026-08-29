@@ -85,7 +85,11 @@ def calculate_max_chars_per_line(video_height: int, font_size: int, is_chinese: 
 
 
 def split_text_into_lines(text: str, max_chars: int, is_chinese: bool = True, max_lines: int = MAX_LINES) -> List[str]:
-    """智能分割，强制限制最多 max_lines 行，超长句截断"""
+    """智能分割，最多 max_lines 行。
+
+    约束优先级：不丢文本 > 行数上限 > 单行宽度。文本长到 max_lines 行装不下时，
+    最后一行吸收全部剩余内容（行宽会超标，但看得见、可回改），绝不静默截断丢字。
+    """
     text = text.strip()
     if len(text) <= max_chars:
         return [text]
@@ -103,8 +107,7 @@ def split_text_into_lines(text: str, max_chars: int, is_chinese: bool = True, ma
                 break
 
             if len(lines) == max_lines - 1:
-                break_point = min(len(remaining), max_chars + 8)
-                lines.append(remaining[:break_point])
+                lines.append(remaining)
                 break
 
             search_start = max(1, int(target_len * 0.6))
@@ -116,7 +119,9 @@ def split_text_into_lines(text: str, max_chars: int, is_chinese: bool = True, ma
                     break
 
             if break_point <= 0:
-                break_point = min(target_len, max_chars)
+                # 无标点可依：按"剩余文本 / 剩余行"均分。不再拿 max_chars 卡一刀，
+                # 否则超长文本会切成 44/356 这种畸形分布而不是均衡的两行。
+                break_point = min(target_len, len(remaining))
 
             lines.append(remaining[:break_point])
             remaining = remaining[break_point:]
@@ -126,38 +131,32 @@ def split_text_into_lines(text: str, max_chars: int, is_chinese: bool = True, ma
     else:
         words = remaining.split(' ')
         current = ""
-        for word in words:
+        for wi, word in enumerate(words):
+            if len(lines) == max_lines - 1:
+                # 最后一行：后面的词一律并进来，不做宽度截断
+                current += word + " "
+                continue
+
             if len(word) > max_chars:
-                if current.strip() and len(lines) < max_lines - 1:
+                if current.strip():
                     lines.append(current.strip())
                     current = ""
-                for i in range(0, len(word), max_chars):
-                    if len(lines) >= max_lines:
-                        break
-                    lines.append(word[i:i + max_chars])
+                pieces = [word[i:i + max_chars] for i in range(0, len(word), max_chars)]
+                while pieces and len(lines) < max_lines - 1:
+                    lines.append(pieces.pop(0))
+                current = "".join(pieces)
                 continue
 
-            if len(lines) == max_lines - 1:
-                if len(current) + len(word) + 1 <= max_chars + 12:
-                    current += word + " "
-                else:
-                    if current.strip():
-                        lines.append(current.strip())
-                    if len(lines) < max_lines:
-                        lines.append(word)
-                    break
-                continue
-
-            if len(current) + len(word) + 1 > target_len and current.strip() and len(lines) < max_lines - 1:
+            if len(current) + len(word) + 1 > target_len and current.strip():
                 lines.append(current.strip())
                 current = word + " "
-                remaining_text = ' '.join(words[words.index(word):])
+                remaining_text = ' '.join(words[wi:])
                 remaining_lines = max(1, max_lines - len(lines))
                 target_len = min(max_chars + 8, max(1, (len(remaining_text) + remaining_lines - 1) // remaining_lines))
             else:
                 current += word + " "
 
-        if current.strip() and len(lines) < max_lines:
+        if current.strip():
             lines.append(current.strip())
 
     return lines

@@ -21,7 +21,7 @@ def reconstruct_and_save(result: Any, output_dir: Path, safe_base_name: str, con
     """
     核心增量构建引擎：遍历原始词流，自底向上打包。
     """
-    sr_cfg = config.get("subtitle", {})
+    sr_cfg = config.get("subtitle_reconstruction", {})
     max_chars = sr_cfg.get("max_clause_chars", 84)  # 允许两行，约84字符
     max_duration = sr_cfg.get("max_duration_sec", 7.0)
     min_duration = sr_cfg.get("min_duration", 0.8)

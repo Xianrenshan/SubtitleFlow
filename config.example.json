@@ -1,0 +1,98 @@
+{
+  "features": {
+    "enable_asr_prompt": true,
+    "enable_ad_detection": false,
+    "enable_summary": false,
+    "enable_titles": false,
+    "enable_tags": false,
+    "enable_denoise": false,
+    "enable_asr_correction_agent": false,
+    "enable_asr_resegmentation_agent": false,
+    "enable_zh_layout_agent": false
+  },
+  "translate_backend": "online_api",
+  "ollama": {
+    "translate": {
+      "model": "qwen2.5:14b",
+      "base_url": "http://localhost:11434",
+      "temperature": 0.1,
+      "num_ctx": 4096,
+      "max_tokens": 2048,
+      "concurrency": 1
+    },
+    "analysis": {
+      "model": "qwen2.5:14b",
+      "base_url": "http://localhost:11434",
+      "temperature": 0.2,
+      "num_ctx": 8192,
+      "max_tokens": 2048,
+      "concurrency": 1
+    },
+    "prompt_generation": {
+      "model": "qwen2.5:7b",
+      "base_url": "http://localhost:11434",
+      "temperature": 0.3,
+      "num_ctx": 4096,
+      "max_tokens": 1024,
+      "concurrency": 1
+    }
+  },
+  "local_translation": {
+    "model_dir": "D:/models/REPLACE-WITH-LOCAL-TRANSLATION-MODEL",
+    "topic": "Footballer tactical and technical analysis"
+  },
+  "online_api": {
+    "provider": "qwen",
+    "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    "api_key": "REPLACE-WITH-YOUR-API-KEY",
+    "model": "qwen-plus",
+    "temperature": 0.3,
+    "max_tokens": 1024,
+    "system_prompt": "你是一个专业的字幕翻译助手。请将用户提供的英文逐句翻译成中文，只输出译文，不要解释，不要添加额外内容。",
+    "batch_mode": true,
+    "batch_size": 10,
+    "time_window": 50.0,
+    "request_delay": 0.2,
+    "enable_thinking": false,
+    "max_input_tokens": 5000,
+    "max_payload_tokens": 3000,
+    "max_lines": 16,
+    "fallbacks": []
+  },
+  "whisper": {
+    "model_dir": "D:/models/faster-whisper-large-v3-turbo",
+    "device": "cpu",
+    "compute_type": "int8",
+    "beam_size": 5,
+    "language": "en"
+  },
+  "ffmpeg": {
+    "executable": "D:/tools/ffmpeg/bin/ffmpeg.exe",
+    "ffprobe": "D:/tools/ffmpeg/bin/ffprobe.exe"
+  },
+  "logo_path": "",
+  "font": {
+    "zh": "Microsoft YaHei",
+    "en": "Arial",
+    "scale": 1.2,
+    "zh_color": "#FFE62B",
+    "en_color": "#D0D0D0",
+    "zh_outline": 3.5,
+    "en_outline": 2.5,
+    "shadow": 2.0,
+    "min_font_size_zh": 28,
+    "min_font_size_en": 20,
+    "max_font_size_zh_ratio": 0.08,
+    "max_font_size_en_ratio": 0.055
+  },
+  "subtitle_reconstruction": {
+    "max_clause_chars": 84,
+    "max_duration_sec": 7.0,
+    "min_duration": 0.8,
+    "target_cps": 14.0
+  },
+  "intro": {
+    "enable": false,
+    "video_path": ""
+  }
+}

@@ -131,6 +131,23 @@ python run.py
 ![历史记录](example_pics/history.png)
 ---
 
+## 开发自测
+
+后端有一套全离线单元测试（不联网、不加载模型、不需要 FFmpeg；约 28 秒，其中测试本体 ~1.5 秒，
+其余是 `import torch` 等依赖的固定开销）：
+
+```bash
+pip install -r requirements-dev.txt
+python -m pytest
+```
+
+覆盖的是纯逻辑与高风险分支：字幕断句打包引擎、双语换行与字号钳制、裁剪时间轴换算、
+LLM 故障分流（限流不拉黑 / 额度耗尽拉黑 / 行数不齐只二分不换端点）、以及配置模板与后端读取点的一致性。
+Whisper 转写质量、FFmpeg 压制效果、字幕最终观感这三块无法自动化，改完仍需跑一个真实视频人眼确认。
+改动约定与已知缺陷清单见 `AGENTS.md`。
+
+---
+
 ## License
 
 MIT

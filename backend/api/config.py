@@ -85,12 +85,10 @@ class OnlineApiConfig(BaseModel):
     max_input_tokens: int = 1200
 
 class SubtitleReconstructionConfig(BaseModel):
-    punctuation_model_dir: str = ""  # BERT 标点恢复模型本地路径
-    spacy_model_name: str = "en_core_web_trf" # spaCy Transformer 模型名称
-    max_chars_per_line: int = 42  # 单行最大英文字符数
-    max_duration_sec: float = 7.0  # 单条字幕最大持续时间
-    merge_gap_threshold: float = 0.5  # 短句合并的最大时间间隔(秒)
-    micro_gap_ms: int = 100  # 拆分长句时注入的微缝隙(毫秒)
+    max_clause_chars: int = 84          # 单条字幕最大字符数（约两行）
+    max_duration_sec: float = 7.0       # 单条字幕最大持续时间
+    min_duration: float = 0.8           # 单条字幕最短显示时间
+    target_cps: float = 14.0            # 软目标 CPS，语速快时向后延伸显示时间而非切碎
 
 class IntroConfig(BaseModel):
     enable: bool = False
@@ -106,6 +104,7 @@ class ConfigUpdate(BaseModel):
     local_translation: Optional[LocalTranslationConfig] = None
     online_api: Optional[OnlineApiConfig] = None
     subtitle_reconstruction: Optional[SubtitleReconstructionConfig] = None
+    logo_path: Optional[str] = None
     intro: Optional[IntroConfig] = None
 
 @router.get("/config")

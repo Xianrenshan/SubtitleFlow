@@ -5,7 +5,7 @@ from typing import Any, Dict
 import copy
 
 PROJECT_ROOT = Path(__file__).parent.parent
-CONFIG_PATH = PROJECT_ROOT / "config.json"
+CONFIG_PATH = Path(os.getenv("SUBTITLEFLOW_CONFIG", str(PROJECT_ROOT / "config.json")))
 
 class ConfigManager:
     """全局配置管理器（单例）"""
@@ -19,6 +19,12 @@ class ConfigManager:
         return cls._instance
 
     def _load(self):
+        if not CONFIG_PATH.exists():
+            raise FileNotFoundError(
+                f"配置文件不存在: {CONFIG_PATH}\n"
+                f"请复制 config.example.json 为 config.json 并填写真实路径与密钥，"
+                f"或通过环境变量 SUBTITLEFLOW_CONFIG 指定配置文件路径。"
+            )
         with open(CONFIG_PATH, "r", encoding="utf-8") as f:
             self._config = json.load(f)
 
