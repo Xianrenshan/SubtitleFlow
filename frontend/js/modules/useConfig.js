@@ -6,7 +6,12 @@ const { ref, reactive } = window.Vue;
 export function useConfig() {
     const configForm = reactive({
         features: { enable_asr_prompt: true, enable_ad_detection: false, enable_summary: false, enable_titles: false },
-        ollama: { analysis: { model: 'qwen2:7b', temperature: 0.1 }, translate: { model: 'qwen2:7b', temperature: 0.1 } },
+        // 必须与后端 OllamaConfig 的三段结构齐全，否则设置页保存会被校验拒绝
+        ollama: {
+            translate: { model: 'qwen2:7b', temperature: 0.1 },
+            analysis: { model: 'qwen2:7b', temperature: 0.1 },
+            prompt_generation: { model: 'qwen2:7b', temperature: 0.1 }
+        },
         translate_backend: 'ollama',
         online_api: { 
             provider: 'openai', 
