@@ -37,14 +37,6 @@ def test_format_timestamp_always_matches_step3_regex():
         assert SRT_TIME.match(format_timestamp(seconds)), format_timestamp(seconds)
 
 
-def test_step2_and_engine_formatters_stay_in_sync():
-    """两份逐字重复的 format_timestamp：改一处忘另一处，.srt 与 .txt 的时间戳格式就会分叉。"""
-    from backend.pipeline.step2_whisper import format_timestamp as step2_fmt
-
-    for seconds in (0, 0.5, 59.9, 61.25, 599.0, 3599.75, 3661.5):
-        assert step2_fmt(seconds) == format_timestamp(seconds)
-
-
 def test_timestamp_order_matches_chronological_order():
     values = [0, 9.5, 10.25, 59.9, 60.0, 3599.0, 3600.5, 7199.9]
     formatted = [format_timestamp(v) for v in values]

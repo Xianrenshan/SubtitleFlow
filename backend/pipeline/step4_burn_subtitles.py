@@ -47,6 +47,8 @@ def parse_color(color_str):
     color_str = color_str.strip().lower()
     if color_str.startswith('#'):
         hex_color = color_str[1:]
+        if len(hex_color) == 3:
+            hex_color = ''.join(c * 2 for c in hex_color)  # 缩写式 #fff → #ffffff
         r, g, b = int(hex_color[0:2], 16), int(hex_color[2:4], 16), int(hex_color[4:6], 16)
         return Color(r, g, b)
     elif color_str.startswith('rgb'):
@@ -371,7 +373,7 @@ def burn_video_with_progress(video_in, ass_in, logo_in, video_out, total_duratio
         return False
 
 
-def burn_subtitles(video_path, en_srt_path, zh_srt_path, output_dir=None, meta_path=None, config=None, progress_callback=None, words_json_path=None, cancel_check=None):
+def burn_subtitles(video_path, en_srt_path, zh_srt_path, output_dir=None, meta_path=None, config=None, progress_callback=None, cancel_check=None):
     if output_dir is None:
         output_dir = video_path.parent / "output"
     output_dir.mkdir(parents=True, exist_ok=True)

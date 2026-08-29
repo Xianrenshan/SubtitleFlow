@@ -10,7 +10,7 @@ export function useConfig() {
         translate_backend: 'ollama',
         online_api: { 
             provider: 'openai', 
-            base_url: 'https://api.openai.com', api_key: '', model: 'gpt-3.5-turbo', batch_mode: false, batch_size: 5, fallbacks: [] 
+            base_url: 'https://api.openai.com', api_key: '', model: 'gpt-3.5-turbo', fallbacks: [] 
         },
         local_translation: { model_dir: '', topic: '' },
         font: { zh: 'SimHei', en: 'Arial', scale: 1.0 },

@@ -5,10 +5,7 @@
     "enable_summary": false,
     "enable_titles": false,
     "enable_tags": false,
-    "enable_denoise": false,
-    "enable_asr_correction_agent": false,
-    "enable_asr_resegmentation_agent": false,
-    "enable_zh_layout_agent": false
+    "enable_denoise": false
   },
   "translate_backend": "online_api",
   "ollama": {
@@ -48,10 +45,6 @@
     "model": "qwen-plus",
     "temperature": 0.3,
     "max_tokens": 1024,
-    "system_prompt": "你是一个专业的字幕翻译助手。请将用户提供的英文逐句翻译成中文，只输出译文，不要解释，不要添加额外内容。",
-    "batch_mode": true,
-    "batch_size": 10,
-    "time_window": 50.0,
     "request_delay": 0.2,
     "enable_thinking": false,
     "max_input_tokens": 5000,

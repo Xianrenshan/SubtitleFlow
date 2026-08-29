@@ -18,7 +18,7 @@
   写方是 `subtitle_reconstruction.format_timestamp`，读方是 `step3.parse_subtitle_entries` 里的硬编码正则。
   **改任一侧格式必须同时改另一侧**，`tests/test_subtitle_parsing.py` 有往返测试会挡。
 - 步骤可跳过重跑，判据是"输出文件存在且非空"（`runner.py:39`）。
-- `<base>_words.json`（词级时间戳）目前**没有任何消费者**，step4 的 `words_json_path` 参数收了也不用。
+- `<base>_words.json`（词级时间戳）**刻意保留产出**：暂无消费者，留给未来重切分/卡拉OK类需求；step4 不再接收其路径。
 
 ## 配置
 
@@ -51,8 +51,8 @@ python -m pytest                      # 全离线：不联网、不加载模型�
 - LLM 故障分流靠 monkeypatch `translate_online.send_llm_request` / `llm_adapter.litellm.completion` 覆盖，
   **不要在测试里发起真实 API 调用**（会烧配额）。
 - Whisper 转写质量、ffmpeg 压制效果、ASS 排版观感**无法自动化验证**，只能改完跑一个真实视频人眼看。
-- `step2_whisper` 可以正常 import（`stable-ts` 装的是 `stable_whisper` 模块），但只有 `format_timestamp`
-  这类纯函数适合离线测试；`run_whisper()` 会真的加载模型，**不要在测试里调它**。
+- `step2_whisper` 只剩 `run_whisper()`（那份重复的 `format_timestamp` 死副本已删），它会真加载模型，
+  **不要在测试里 import 或调用它**；时间戳格式测试一律用 `subtitle_reconstruction.format_timestamp`。
 
 ## 已知缺陷与刻意取舍（改到相关代码时请注意，别顺手"验证通过"）
 
@@ -60,13 +60,10 @@ python -m pytest                      # 全离线：不联网、不加载模型�
   最后一行会超出 `max_chars`（ASS `WrapStyle=1` 下会顶出画面，看得见、好回改）。这是刻意选择，
   **别改回"截断保宽度"**——修复前中文丢尾部、英文丢剩余词，都是静默的。
   由 `tests/test_subtitle_layout.py::test_long_text_is_never_silently_truncated` 守住。
-- `parse_color` 不支持 3 位缩写十六进制（`#fff` 会抛 ValueError 打断 step4）。
-- 时间格式化函数有 3 份独立实现：`subtitle_reconstruction.format_timestamp`、`step2_whisper.format_timestamp`（逐字重复，
-  已由 `tests/test_subtitle_parsing.py` 钉住两者必须一致）、
-  `crop_service.time_str_to_seconds` / `step4.time_str_to_seconds`（后者用裸 `except:` 把非法输入变成 0）。
-- 观测手段只有 `print`（91 处）。`backend/utils/logger.py` 的 `setup_logger` 无人调用，是死代码。
-- `online_api.system_prompt`、`batch_mode`、`batch_size`、`time_window` 和 `features` 里 3 个 `enable_*_agent`
-  目前**后端没有任何读取点**（改前端设置界面时别以为它们生效了）。
+- 时间转换仍各有实现：`subtitle_reconstruction.format_timestamp`（秒 → 字符串，写盘用）、
+  `crop_service.time_str_to_seconds` 与 `step4.time_str_to_seconds`（字符串 → 秒，后者用裸 `except:`
+  把非法输入静默变成 0，改时要小心）。
+- 观测手段只有 `print`（90+ 处），没有结构化日志。排错靠 stdout 和数据库里的 `error_message`。
 
 ## 验收标准（每轮改动都要满足）
 

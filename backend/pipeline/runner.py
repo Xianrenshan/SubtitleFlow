@@ -85,8 +85,6 @@ async def run_pipeline(video_path: Path, config: dict, progress_callback: Callab
             await progress_callback("语音识别", 100, 0, None, force=True)
             if not en_txt_path.exists() or en_txt_path.stat().st_size == 0:
                 shutil.copy2(str(en_srt_path), str(en_txt_path))
-            if not words_json_path.exists():
-                words_json_path = None
         else:
             # Step 1
             initial_prompt = ""
@@ -115,7 +113,8 @@ async def run_pipeline(video_path: Path, config: dict, progress_callback: Callab
                 )
                 # ✅ 调用增量构建引擎进行字幕打包
                 if result and result.segments:
-                    en_srt_path, en_txt_path, words_json_path = await asyncio.to_thread(
+                    # _words.json 刻意保留产出：当前无消费者，留给未来的重切分/卡拉OK类需求
+                    en_srt_path, en_txt_path, _ = await asyncio.to_thread(
                         subtitle_reconstruction.reconstruct_and_save, result, output_dir, safe_base_name, config
                     )
                 else:
@@ -171,7 +170,7 @@ async def run_pipeline(video_path: Path, config: dict, progress_callback: Callab
         await progress_callback("压制字幕", 0, 0, None, force=True)
         updater4 = make_sync_updater("压制字幕")
         output_video = await asyncio.to_thread(
-            step4_burn_subtitles.burn_subtitles, video_path, en_srt_path, zh_srt_path, output_dir, meta_path, config, updater4, words_json_path,
+            step4_burn_subtitles.burn_subtitles, video_path, en_srt_path, zh_srt_path, output_dir, meta_path, config, updater4,
             cancel_check
         )
         await progress_callback("压制字幕", 100, 0, None, force=True)

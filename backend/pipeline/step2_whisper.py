@@ -1,15 +1,6 @@
 from pathlib import Path
-import json
 import subprocess
 import stable_whisper
-
-def format_timestamp(seconds: float) -> str:
-    whole_seconds = int(seconds)
-    milliseconds = int((seconds - whole_seconds) * 1000)
-    hours = whole_seconds // 3600
-    minutes = (whole_seconds % 3600) // 60
-    seconds = whole_seconds % 60
-    return f"{hours:02d}:{minutes:02d}:{seconds:02d},{milliseconds:03d}"
 
 def run_whisper(video_path: Path, config: dict, prompt_text: str = "", output_dir: Path = None, progress_callback=None, progress_dict=None):
     if output_dir is None:

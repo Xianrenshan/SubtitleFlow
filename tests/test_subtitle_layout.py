@@ -16,6 +16,8 @@ from backend.pipeline.step4_burn_subtitles import (
 @pytest.mark.parametrize("raw,expected", [
     ("#FFE62B", (255, 230, 43)),
     ("#ffffff", (255, 255, 255)),
+    ("#fff", (255, 255, 255)),      # 缩写式按 CSS 规则每位翻倍
+    ("#abc", (170, 187, 204)),
     ("  #000000  ", (0, 0, 0)),
     ("rgb(1,2,3)", (1, 2, 3)),
     ("rgb(10, 200, 255)", (10, 200, 255)),

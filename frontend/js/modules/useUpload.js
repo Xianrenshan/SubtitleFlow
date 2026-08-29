@@ -230,6 +230,10 @@ export function useUpload(task) {
                 entry.status = 'pending';
             }
 
+            // 第一个任务一入队就开始轮询，不等整批上传完——
+            // 否则大文件批量上传期间，先入队的任务早已在跑却看不到进度
+            startPollingAll();
+
             return taskId;
         } catch (e) {
             // 上传失败，标记为 failed
@@ -392,6 +396,11 @@ export function useUpload(task) {
     // ========== 恢复已有任务（供 app.js 调用） ==========
     const restoreTasksAndPoll = async (tasks) => {
         if (!tasks || tasks.length === 0) return;
+
+        // API 按 created_at 倒序返回；恢复成升序才能与队列处理顺序一致，
+        // 否则刷新后 badge [n/N] 的序号会跳变
+        tasks = tasks.slice().sort((a, b) =>
+            (a.created_at || '').localeCompare(b.created_at || ''));
 
         const existingIds = new Set(batchTasks.value.map(t => t.task_id).filter(id => id));
         for (const t of tasks) {

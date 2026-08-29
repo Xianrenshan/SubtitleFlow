@@ -11,7 +11,7 @@ class FeaturesConfig(BaseModel):
     enable_summary: bool = False
     enable_titles: bool = False
     enable_tags: bool = False
-    enable_denoise: bool = False  # 🆕 新增：声学人声净化前处理开关
+    enable_denoise: bool = False  # 声学人声净化前处理开关
 
 class OllamaModelConfig(BaseModel):
     model: str
@@ -72,14 +72,10 @@ class OnlineApiConfig(BaseModel):
     model: str = "gpt-3.5-turbo"
     temperature: float = 0.3
     max_tokens: int = 512
-    system_prompt: str = "你是一个专业的字幕翻译助手。请将用户提供的英文逐句翻译成中文，只输出译文，不要解释，不要添加额外内容。"
-    batch_mode: bool = False
-    batch_size: int = 8
     request_delay: float = 0.5
     enable_thinking: Optional[bool] = None
-    time_window: float = 25.0
     fallbacks: Optional[List[ApiFallbackItem]] = None
-    # 🆕 新增：动态批次与 Token 控制配置
+    # 批次大小实际由下面两个字段控制（batch_mode/batch_size 是已废弃的旧开关，已从配置与界面移除）
     max_payload_tokens: int = 400
     max_lines: int = 20
     max_input_tokens: int = 1200

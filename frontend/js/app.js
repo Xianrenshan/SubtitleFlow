@@ -202,6 +202,18 @@ const app = window.Vue.createApp({
 
         const { fetchHistory } = historyModule;
 
+        // 停留在历史标签时定时刷新列表，切走即停
+        let historyTimer = null;
+        watch(activeTab, (tab) => {
+            if (tab === 'history') {
+                fetchHistory();
+                if (!historyTimer) historyTimer = setInterval(fetchHistory, 5000);
+            } else if (historyTimer) {
+                clearInterval(historyTimer);
+                historyTimer = null;
+            }
+        });
+
         // 全局依赖注入：拼装所有需要被组件模板访问的数据与接口
         const rootState = {
             activeTab,
@@ -286,6 +298,10 @@ const app = window.Vue.createApp({
 
         onUnmounted(() => {
             stopElapsedTimer();
+            if (historyTimer) {
+                clearInterval(historyTimer);
+                historyTimer = null;
+            }
             // 清理轮询
             if (uploadModule && uploadModule.clearPolling) {
                 uploadModule.clearPolling();

@@ -34,8 +34,6 @@
       <div class="config-row"><span>API 地址</span><el-input v-model="configForm.online_api.base_url" placeholder="https://api.openai.com" style="width: 300px;" /></div>
       <div class="config-row"><span>API 密钥</span><el-input v-model="configForm.online_api.api_key" type="password" show-password placeholder="sk-..." style="width: 300px;" /></div>
       <div class="config-row"><span>模型名称</span><el-input v-model="configForm.online_api.model" placeholder="gpt-3.5-turbo / deepseek-chat" style="width: 200px;" /></div>
-      <div class="config-row"> <span>翻译模式</span> <el-select v-model="configForm.online_api.batch_mode" style="width: 150px;"> <el-option label="逐句翻译（稳定）" :value="false" /> <el-option label="批量翻译（快速）" :value="true" /> </el-select> </div>
-      <div class="config-row" v-if="configForm.online_api.batch_mode"><span>每批句数</span><el-slider v-model="configForm.online_api.batch_size" :min="1" :max="20" :step="1" show-input style="width: 200px;" /></div>
       <div style="margin-top: 16px;">
         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;"> <span style="font-weight: 600; font-size: 15px;">备用 API（额度耗尽时自动切换）</span> <el-button type="primary" plain size="small" @click="addFallback">+ 添加备用</el-button> </div>
         <div v-for="(fb, idx) in (configForm.online_api.fallbacks || [])" :key="idx" class="fallback-card">
