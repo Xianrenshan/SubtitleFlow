@@ -1,17 +1,47 @@
 #!/usr/bin/env python3
 """
-translate_online.py - 在线 API 翻译模块（支持多端点回退、去时间化动态分批、全包 Token 控制及自适应二分降级）
+translate_online.py - 在线 API 翻译模块
+
+故障处理架构（两层分离）：
+1. 传输层故障（端点不可用）→ 备用 API 切换机制
+   - 硬故障（额度耗尽/鉴权失败，QuotaExhaustedError）：当批切换 + 写入黑名单，本任务内永久跳过
+   - 软故障（429限流/网络超时等普通异常）：仅当批切换，不拉黑，下一批仍优先尝试主 API
+2. 内容层故障（行数对齐失败，BatchAlignmentError）→ 二分降级机制
+   - API 本身没问题，但批次太大导致输出被截断/格式错位
+   - 立即二分切批重试（绝不换端点、不重试原批次），一路劈到 MIN_PARTIAL_BATCH_SIZE 行以内
+   - 小批次仍失败 → 部分接受：解析出几行用几行，缺失行保留英文原文并打日志，任务不失败
 """
 
-import os
 import re
 import time
-import random
 from typing import List, Dict, Optional
+
 import litellm
 
 # 引入统一大模型请求适配层
 from backend.llm_adapter import send_llm_request, QuotaExhaustedError
+
+# 二分降级的终止阈值：批次切到该行数以内仍对齐失败时，走"部分接受"兜底
+MIN_PARTIAL_BATCH_SIZE = 5
+
+
+class BatchAlignmentError(Exception):
+    """
+    内容层故障：模型输出的带序号行与输入批次行数不对齐。
+
+    本质原因通常是批次内容过长导致输出被 max_tokens 截断，或模型格式偶发错位。
+    该故障与 API 端点无关，切换端点毫无意义，应立即触发二分降级。
+
+    携带 partial_results（已成功解析的 {序号: 译文}），供小批次部分接受兜底使用。
+    """
+
+    def __init__(self, message: str, partial_results: Optional[Dict[int, str]] = None,
+                 expected_count: int = 0, actual_count: int = 0):
+        super().__init__(message)
+        self.partial_results = partial_results or {}
+        self.expected_count = expected_count
+        self.actual_count = actual_count
+
 
 def _get_api_endpoints(config: dict) -> list:
     """
@@ -49,11 +79,15 @@ def _get_api_endpoints(config: dict) -> list:
 
     return endpoints
 
+
 def _endpoint_key(ep: dict) -> str:
     """生成端点的唯一标识"""
     return f"{ep['base_url']}|{ep['model']}"
 
-def _call_single_api(ep: dict, prompt: str, system_prompt: str = None, max_tokens: int = 512, temperature: float = 0.3, model: str = None) -> str:
+
+def _call_single_api(ep: dict, prompt: str, system_prompt: str = None,
+                     max_tokens: int = 512, temperature: float = 0.3,
+                     model: str = None) -> str:
     """
     调用单个 API 端点
     """
@@ -75,9 +109,17 @@ def _call_single_api(ep: dict, prompt: str, system_prompt: str = None, max_token
     except Exception as e:
         raise e
 
-def call_api_with_prompt(config: dict, prompt: str, system_prompt: Optional[str] = None, max_tokens: int = 512, temperature: float = 0.3, model: Optional[str] = None) -> str:
+
+def call_api_with_prompt(config: dict, prompt: str, system_prompt: Optional[str] = None,
+                         max_tokens: int = 512, temperature: float = 0.3,
+                         model: Optional[str] = None) -> str:
     """
-    通用 API 调用接口（支持多端点回退）
+    通用 API 调用接口（支持多端点回退）。
+    供 Step1 提示词生成、Step3 元数据分析、Tailored Prompt 生成等非翻译场景使用。
+
+    故障策略：
+    - QuotaExhaustedError（硬故障）→ 拉黑该端点（作用域：当前任务），换下一个
+    - 普通异常（429限流/网络故障等临时性故障）→ 当批换下一个端点，但不拉黑
     """
     endpoints = _get_api_endpoints(config)
     exhausted = config.setdefault("_fallback_exhausted", set())
@@ -86,11 +128,11 @@ def call_api_with_prompt(config: dict, prompt: str, system_prompt: Optional[str]
         raise ValueError("在线 API 的 base_url 或 api_key 未配置，且无备用 API")
 
     last_error = None
+
     for ep in endpoints:
         key = _endpoint_key(ep)
         if key in exhausted:
             continue
-
         try:
             result = _call_single_api(ep, prompt, system_prompt, max_tokens, temperature, model)
             if key != _endpoint_key(endpoints[0]):
@@ -102,19 +144,26 @@ def call_api_with_prompt(config: dict, prompt: str, system_prompt: Optional[str]
             last_error = e
             continue
         except Exception as e:
-            print(f"[call_api] ⚠️ {ep['name']} 请求失败: {e}")
+            print(f"[call_api] ⚠️ {ep['name']} 请求失败（临时性故障，不拉黑）: {e}")
             last_error = e
             continue
 
     raise RuntimeError(f"所有 API 端点均不可用 (共 {len(endpoints)} 个): {last_error}")
 
-def _translate_batch_single_endpoint(ep: dict, texts: List[str], system_prompt: str = "", context_prev: str = "", max_retries: int = 3) -> List[str]:
+
+def _translate_batch_single_endpoint(ep: dict, texts: List[str], system_prompt: str = "",
+                                     context_prev: str = "") -> List[str]:
     """
-    使用单个端点进行批量翻译。
+    使用单个端点进行单次批量翻译。
+
+    🚫 不做任何格式重试、不做网络重试：
+    - 行数对不上 → 立即抛 BatchAlignmentError（内容层故障，换端点无意义，上层走二分）
+    - 端点故障   → 异常直接上抛（传输层故障，由上层决定是否切换端点）
     """
     model = ep.get("model", "")
+
     batch_text = "\n".join([f"[{i+1}] {text}" for i, text in enumerate(texts)])
-    
+
     # 估算活跃 Payload 文本的 Token 数
     try:
         payload_tokens = litellm.token_counter(model=model, text=batch_text)
@@ -127,7 +176,6 @@ def _translate_batch_single_endpoint(ep: dict, texts: List[str], system_prompt: 
         "注意：部分条目可能是同一句话的子句（以逗号等标点结尾），"
         "翻译时请保持与前后条的语义连贯自然。\n\n"
     )
-
     if context_prev:
         user_prompt += f"前文参考（保持术语和风格一致）：\n{context_prev}\n\n"
 
@@ -144,66 +192,70 @@ def _translate_batch_single_endpoint(ep: dict, texts: List[str], system_prompt: 
     except Exception:
         total_input_tokens = sum(len(m["content"]) for m in messages) // 4
 
-    # 🆕 新增日志打印需求：输出请求体的 Token 数以及行数，便于后续优化与调整。
-    print(f"[translate_online] 🚀 [请求日志] 实例: {ep['name']} | 模型: {model} | 行数: {len(texts)} 行 | Payload Tokens: {payload_tokens} | 请求体总 Input Tokens: {total_input_tokens}")
+    # 请求日志：输出请求体的 Token 数以及行数，便于后续优化与调整
+    print(f"[translate_online] 🚀 [请求日志] 实例: {ep['name']} | 模型: {model} | "
+          f"行数: {len(texts)} 行 | Payload Tokens: {payload_tokens} | "
+          f"请求体总 Input Tokens: {total_input_tokens}")
 
     temperature = ep.get("temperature", 0.3) or 0.3
     max_tokens = ep.get("max_tokens", 1024) or 1024
 
-    for attempt in range(max_retries):
-        try:
-            content = send_llm_request(
-                provider=ep.get("provider", "openai"),
-                api_key=ep['api_key'],
-                base_url=ep['base_url'],
-                model=model,
-                prompt=user_prompt,
-                system_prompt=system_prompt,
-                max_tokens=max_tokens,
-                temperature=temperature,
-                enable_thinking=ep.get("enable_thinking")
-            )
+    # 单次调用，无重试
+    content = send_llm_request(
+        provider=ep.get("provider", "openai"),
+        api_key=ep['api_key'],
+        base_url=ep['base_url'],
+        model=model,
+        prompt=user_prompt,
+        system_prompt=system_prompt,
+        max_tokens=max_tokens,
+        temperature=temperature,
+        enable_thinking=ep.get("enable_thinking")
+    )
 
-            # 解析 [序号] 格式
-            zh_lines = {}
-            for line in content.split("\n"):
-                match = re.match(r'\[(\d+)\]\s*(.*)', line.strip())
-                if match:
-                    idx = int(match.group(1))
-                    text_val = match.group(2).strip()
-                    zh_lines[idx] = text_val
+    # 解析 [序号] 格式
+    zh_lines = {}
+    for line in content.split("\n"):
+        match = re.match(r'\[(\d+)\]\s*(.*)', line.strip())
+        if match:
+            idx = int(match.group(1))
+            text_val = match.group(2).strip()
+            if text_val:
+                zh_lines[idx] = text_val
 
-            # 对齐完整性硬校验：若行数不符，触发异常从而进行自适应切分
-            if len(zh_lines) != len(texts):
-                raise ValueError(f"行数不符: 期望 {len(texts)} 行, 实际解析到 {len(zh_lines)} 行")
+    # 对齐完整性硬校验：要求序号 1..N 全部存在且不多不少
+    # 不通过 → 立即抛内容层故障异常（携带部分结果供兜底），绝不在此重试或换端点
+    expected = set(range(1, len(texts) + 1))
+    actual = set(zh_lines.keys())
+    if actual != expected:
+        missing = sorted(expected - actual)
+        raise BatchAlignmentError(
+            f"{ep['name']} 行数对齐失败: 期望 {len(texts)} 行, "
+            f"实际解析到 {len(zh_lines)} 行 (缺失序号: {missing[:10]})",
+            partial_results=zh_lines,
+            expected_count=len(texts),
+            actual_count=len(zh_lines),
+        )
 
-            return [zh_lines.get(i + 1, texts[i]) for i in range(len(texts))]
+    return [zh_lines[i] for i in range(1, len(texts) + 1)]
 
-        except QuotaExhaustedError:
-            raise
 
-        except ValueError as e:
-            print(f"[translate_online] ⚠️ {ep['name']} 格式校验未通过 (尝试 {attempt+1}/{max_retries}): {e}")
-            if attempt < max_retries - 1:
-                time.sleep(1)
-                continue
-            else:
-                raise
-
-        except Exception as e:
-            if attempt < max_retries - 1:
-                wait = (2 ** attempt) + random.uniform(0, 1)
-                print(f"[translate_online] ⚠️ {ep['name']} 请求异常，将在 {wait:.1f} 秒后重试... (异常: {e})")
-                time.sleep(wait)
-                continue
-            else:
-                raise RuntimeError(f"{ep['name']} 连续批量调用失败: {e}")
-
-    return texts
-
-def translate_batch(texts: List[str], config: dict, system_prompt: str = "", context_prev: str = "", max_retries: int = 3) -> List[str]:
+def translate_batch(texts: List[str], config: dict, system_prompt: str = "",
+                    context_prev: str = "", max_retries: int = 3) -> List[str]:
     """
-    批量翻译入口，支持多端点回退及自适应二分降级重试。
+    批量翻译入口：故障分流中枢。
+
+    分流规则：
+    1. BatchAlignmentError（行数对不上，内容层故障）
+       → 立即穿透端点循环，触发二分降级（批次对半切，递归重试）
+       → 批次已 ≤ MIN_PARTIAL_BATCH_SIZE 行仍失败 → 部分接受兜底
+    2. QuotaExhaustedError（额度/鉴权硬故障，传输层）
+       → 拉黑该端点（作用域：当前任务），当批切换备用端点重发相同批次
+    3. 其他异常（429限流/网络超时等临时性故障，传输层）
+       → 不拉黑，当批切换下一个端点重发相同批次；下一批仍优先尝试主 API
+
+    注：max_retries 参数仅为兼容旧调用签名保留，本版本不再做原地重试
+    （换端点本身就是传输层故障的解药，原地重试纯属浪费时间）。
     """
     endpoints = _get_api_endpoints(config)
     exhausted = config.setdefault("_fallback_exhausted", set())
@@ -211,80 +263,90 @@ def translate_batch(texts: List[str], config: dict, system_prompt: str = "", con
     if not endpoints:
         raise ValueError("在线 API 的 base_url 或 api_key 未配置，且无备用 API")
 
-    success = False
-    translated_results = []
     last_error = None
 
-    for ep in endpoints:
-        key = _endpoint_key(ep)
-        if key in exhausted:
-            continue
-
-        try:
-            translated_results = _translate_batch_single_endpoint(
-                ep, texts, system_prompt, context_prev, max_retries
-            )
-            success = True
-            break
-        except QuotaExhaustedError as e:
-            print(f"[fallback] ❌ {ep['name']} 额度耗尽: {e}")
-            exhausted.add(key)
-            last_error = e
-            continue
-        except Exception as e:
-            print(f"[fallback] ⚠️ {ep['name']} 执行错误: {e}")
-            last_error = e
-            continue
-
-    if success:
-        return translated_results
-
-    # 🆕 二分自适应降级重试（折半递归）
-    if len(texts) > 1:
-        mid = len(texts) // 2
-        print(f"[fallback] 🔄 格式错位或请求异常。启动二分切分：将 {len(texts)} 行切分为 {mid} 行 与 {len(texts) - mid} 行重试...")
-        
-        # 处理前半部分
-        left_texts = texts[:mid]
-        left_translated = translate_batch(left_texts, config, system_prompt, context_prev, max_retries)
-        
-        # 提取前半部分翻译的最后三句，作为后半部分极其重要的上游语义环境
-        last_three = left_translated[-3:] if len(left_translated) >= 3 else left_translated
-        new_context = "\n".join([f"[{k+1}] {text}" for k, text in enumerate(last_three)])
-        
-        # 处理后半部分
-        right_texts = texts[mid:]
-        right_translated = translate_batch(right_texts, config, system_prompt, new_context, max_retries)
-        
-        return left_translated + right_translated
-    else:
-        # 终极单句降级：如果切到只剩 1 句依然对齐报错，取消 System Prompt 格式锁进行直接翻译
-        print(f"[fallback] 🚨 单行格式对齐崩溃，启用无锁直翻兜底: {texts[0]}")
+    try:
         for ep in endpoints:
             key = _endpoint_key(ep)
             if key in exhausted:
                 continue
             try:
-                raw_translated = _call_single_api(
-                    ep,
-                    prompt=f"Please translate this sentence into Simplified Chinese directly. Output the translation only:\n\n{texts[0]}",
-                    system_prompt="You are a professional translator.",
-                    max_tokens=256,
-                    temperature=0.3
-                )
-                return [raw_translated.strip()]
+                return _translate_batch_single_endpoint(ep, texts, system_prompt, context_prev)
+            except BatchAlignmentError:
+                # 内容层故障：换端点无意义，立即上抛触发二分降级
+                raise
+            except QuotaExhaustedError as e:
+                # 传输层硬故障：拉黑（本任务内永久跳过），当批切换备用端点
+                print(f"[fallback] ❌ {ep['name']} 硬故障（额度/鉴权），本任务内永久跳过: {e}")
+                exhausted.add(key)
+                last_error = e
+                continue
             except Exception as e:
-                print(f"[fallback] 终极无锁降级在 {ep['name']} 也宣告失败: {e}")
-                
-        print(f"[fallback] ⚠️ 无法对齐，保留英文原文归还。")
-        return texts
+                # 传输层软故障：当批切换下一端点，不拉黑，下一批仍优先尝试主 API
+                print(f"[fallback] ⚠️ {ep['name']} 临时性故障，当批切换下一端点: {e}")
+                last_error = e
+                continue
 
-def batch_translate_online(entries: List[Dict], config: dict, progress_callback=None, progress_dict=None):
+        # 所有端点均硬故障被拉黑，或全部尝试失败
+        raise RuntimeError(f"所有 API 端点均不可用 (共 {len(endpoints)} 个): {last_error}")
+
+    except BatchAlignmentError as align_err:
+        # ============ 内容层故障恢复：二分降级 / 部分接受 ============
+
+        if len(texts) > MIN_PARTIAL_BATCH_SIZE:
+            # 批次还不够小：对半切，递归走完整流程（含端点选择）
+            mid = len(texts) // 2
+            print(f"[fallback] 🔄 行数对齐失败，启动二分切分："
+                  f"将 {len(texts)} 行切分为 {mid} 行 与 {len(texts) - mid} 行重试...")
+
+            # 处理前半部分
+            left_texts = texts[:mid]
+            left_translated = translate_batch(left_texts, config, system_prompt, context_prev)
+
+            # 提取前半部分翻译的最后三句，作为后半部分极其重要的上游语义环境
+            last_three = left_translated[-3:] if len(left_translated) >= 3 else left_translated
+            new_context = "\n".join([f"[{k+1}] {text}" for k, text in enumerate(last_three)])
+
+            # 处理后半部分
+            right_texts = texts[mid:]
+            right_translated = translate_batch(right_texts, config, system_prompt, new_context)
+
+            return left_translated + right_translated
+
+        else:
+            # ============ 终极兜底：小批次部分接受 ============
+            # 已切到 ≤ MIN_PARTIAL_BATCH_SIZE 行仍对不上：
+            # 能解析出几行带序号的译文就算几行；解析不出的行保留英文原文。
+            # 打日志记录缺失行号，任务继续，绝不让整个任务因此失败。
+            partial = {k: v for k, v in align_err.partial_results.items()
+                       if 1 <= k <= len(texts)}
+            results = []
+            missing = []
+            for i in range(1, len(texts) + 1):
+                if i in partial:
+                    results.append(partial[i])
+                else:
+                    results.append(texts[i - 1])
+                    missing.append(i)
+
+            if missing:
+                print(f"[fallback] ⚠️ 小批次(≤{MIN_PARTIAL_BATCH_SIZE}行)对齐失败，部分接受兜底: "
+                      f"共 {len(texts)} 行，成功 {len(texts) - len(missing)} 行，"
+                      f"缺失 {len(missing)} 行保留英文原文 (缺失行号: {missing})")
+            else:
+                # 序号越界过滤后恰好齐全的安全分支
+                print(f"[fallback] ✅ 小批次对齐失败，但部分结果过滤后恰好完整，已全部采用译文")
+
+            return results
+
+
+def batch_translate_online(entries: List[Dict], config: dict,
+                           progress_callback=None, progress_dict=None):
     """
     批量翻译核心：在线 API 后端（采用时间无关的全包 Token 动态打包控制）
     """
     api_cfg = config.get("online_api", {})
-    
+
     # 动态参数从 config.json 读取
     max_lines = api_cfg.get("max_lines", 20)
     max_payload_tokens = api_cfg.get("max_payload_tokens", 400)
@@ -306,21 +368,20 @@ def batch_translate_online(entries: List[Dict], config: dict, progress_callback=
     total = len(entries)
     all_translated = []
     context_prev = ""
-
     i = 0
+
     while i < total:
         # 动态计算基础固定开销 (Base Overhead)
         base_messages = []
         if system_prompt:
             base_messages.append({"role": "system", "content": system_prompt})
-        
+
         user_overhead = "请将以下带序号的英文逐句翻译成中文，严格保持 [序号] 格式，每行输出一个翻译结果，不要解释。\n"
         if context_prev:
             user_overhead += f"前文参考：\n{context_prev}\n\n"
         user_overhead += "待翻译文本：\n"
-        
         base_messages.append({"role": "user", "content": user_overhead})
-        
+
         try:
             base_tokens = litellm.token_counter(model=model, messages=base_messages)
         except Exception:
@@ -334,24 +395,23 @@ def batch_translate_online(entries: List[Dict], config: dict, progress_callback=
         batch = []
         batch_indices = []
         accumulated_text = ""
-        
         j = i
         while j < total:
             next_line = entries[j]['text']
             candidate_text = accumulated_text + f"[{len(batch) + 1}] {next_line}\n"
-            
+
             try:
                 candidate_tokens = litellm.token_counter(model=model, text=candidate_text)
             except Exception:
                 candidate_tokens = len(candidate_text) // 4
-                
+
             if len(batch) >= max_lines or candidate_tokens > effective_payload_budget:
                 if len(batch) == 0:
                     batch.append(next_line)
                     batch_indices.append(j)
                     j += 1
                 break
-            
+
             batch.append(next_line)
             batch_indices.append(j)
             accumulated_text = candidate_text
@@ -390,6 +450,7 @@ def batch_translate_online(entries: List[Dict], config: dict, progress_callback=
             time.sleep(request_delay)
 
     return all_translated
+
 
 def _time_to_seconds(time_str: str) -> float:
     """SRT 时间格式转秒数"""
