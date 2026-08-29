@@ -13,6 +13,9 @@ _TEST_CONFIG.write_text(
     (REPO_ROOT / "config.example.json").read_text(encoding="utf-8"), encoding="utf-8"
 )
 os.environ["SUBTITLEFLOW_CONFIG"] = str(_TEST_CONFIG)
+# 同理：测试一律不碰开发库 ./tasks.db，指向临时 sqlite
+_TEST_DB = Path(tempfile.mkdtemp(prefix="subtitleflow-tests-db-")) / "tasks.db"
+os.environ["SUBTITLEFLOW_DATABASE_URL"] = "sqlite+aiosqlite:///" + _TEST_DB.as_posix()
 # litellm 默认在 import 时拉取远端 model cost map，离线环境会白等 10s 超时
 os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
 

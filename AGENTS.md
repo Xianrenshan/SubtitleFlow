@@ -28,6 +28,15 @@
 后端读配置只认 `config.get("<段名>")`，段名/键名写错不会报错，只会**静默退回硬编码默认值**
 （曾经真实发生过：代码读 `subtitle`，配置给 `subtitle_reconstruction`，整节调参失效）。
 
+## 任务生命周期
+
+状态共 5 个：`pending / processing / success / failed / cancelled`；消费者（`backend/tasks.py` consumer_loop）
+**串行**取队列任务，失败隔离（一个任务失败不连坐排队任务）。停止（`POST /api/tasks/{id}/cancel`）
+走协作式取消：步骤之间查状态、翻译批循环与 ffmpeg 进度循环轮询事件（`backend/cancellation.py`）；
+Whisper 转录不可打断，跑完后即止步，**不再发起后续 API 调用**。
+完整行为契约（停止/删除/重新制作/失败隔离）在 `docs/product-contracts.md`——
+**改生命周期先改那份文档，再改代码，并同步 `tests/test_task_lifecycle.py`。**
+
 ## 跑测试
 
 ```bash
@@ -72,3 +81,5 @@ python -m pytest                      # 全离线：不联网、不加载模型�
    `tools/test_video/`、`tools/tools_code/`（注意 `tools/intro_video/*.mp4` 是随仓库提交的）。
    `tools/tools_code/check_api.py` 里硬编码了一个明文可用密钥——它没进过 git 历史（已核对全量历史），
    但请改成从环境变量读取，别哪天顺手把整个 `tools/` 强制加进版本库。
+6. 改动任务生命周期（状态机、停止、删除、重新制作、队列语义）：先改 `docs/product-contracts.md`，
+   再改代码，同步 `tests/test_task_lifecycle.py`，并确认前端把 `cancelled` 当终态（轮询/徽章/状态文案）。

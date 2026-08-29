@@ -1,10 +1,11 @@
 import contextlib
+import os
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sessionmaker
 from sqlalchemy import select, update, delete, func, text
 from backend.models import Base, TaskDB, CropRecord
 from backend.config import backend_config
 
-DATABASE_URL = "sqlite+aiosqlite:///./tasks.db"
+DATABASE_URL = os.getenv("SUBTITLEFLOW_DATABASE_URL", "sqlite+aiosqlite:///./tasks.db")
 engine = create_async_engine(DATABASE_URL, echo=False)
 AsyncSessionLocal = async_sessionmaker(engine, expire_on_commit=False)
 
@@ -49,6 +50,18 @@ async def delete_old_tasks(hours: int) -> int:
         return result.rowcount
 
 # ========== 历史查询 & 删除 ==========
+async def cancel_task(task_id: str) -> bool:
+    """把排队中/处理中的任务置为已取消；终态任务不受影响。返回是否生效。"""
+    async with AsyncSessionLocal() as session:
+        result = await session.execute(
+            update(TaskDB)
+            .where(TaskDB.task_id == task_id, TaskDB.status.in_(["pending", "processing"]))
+            .values(status="cancelled", current_step="已取消")
+        )
+        await session.commit()
+        return result.rowcount > 0
+
+
 async def get_all_tasks(status: str = None, page: int = 1, page_size: int = 20, search: str = None):
     async with AsyncSessionLocal() as session:
         stmt = select(TaskDB).order_by(TaskDB.created_at.desc())
@@ -127,27 +140,3 @@ async def get_oldest_pending() -> TaskDB | None:
             .limit(1)
         )
         return result.scalar_one_or_none()
-
-async def get_all_pending_except(task_id: str) -> list[TaskDB]:
-    """获取除指定 task_id 外的所有 pending 任务"""
-    async with AsyncSessionLocal() as session:
-        result = await session.execute(
-            select(TaskDB)
-            .where(TaskDB.status == "pending", TaskDB.task_id != task_id)
-            .order_by(TaskDB.created_at.asc())
-        )
-        return result.scalars().all()
-
-async def bulk_fail_pending(task_ids: list[str], error_message: str) -> None:
-    """批量将任务状态更新为 failed，并写入错误信息"""
-    if not task_ids:
-        return
-    async with AsyncSessionLocal() as session:
-        stmt = update(TaskDB).where(TaskDB.task_id.in_(task_ids)).values(
-            status="failed",
-            error_message=error_message,
-            progress=0,
-            current_step="已终止"
-        )
-        await session.execute(stmt)
-        await session.commit()

@@ -197,7 +197,7 @@ const app = window.Vue.createApp({
         // 将 uploadModule 暴露给 resetMain 使用
         let uploadModuleRef = uploadModule;
 
-        const historyModule = useHistory(task, steps, null, resetMain, activeTab);
+        const historyModule = useHistory();
         const cropModule = useCrop(historyModule.fetchHistory, historyModule.historyTasks);
 
         const { fetchHistory } = historyModule;

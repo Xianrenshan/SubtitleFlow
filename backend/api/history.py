@@ -3,8 +3,12 @@ from typing import List, Optional
 import shutil
 from pathlib import Path
 
-from backend.database import get_all_tasks, delete_task_by_id, delete_tasks_by_ids, get_task
+from backend.database import (
+    get_all_tasks, delete_task_by_id, delete_tasks_by_ids, get_task,
+    cancel_task, update_task,
+)
 from backend.config import backend_config
+from backend import cancellation
 
 router = APIRouter()
 
@@ -19,6 +23,14 @@ def _delete_task_files(task):
     output_dir = backend_config.OUTPUT_DIR / task.task_id
     if output_dir.exists():
         shutil.rmtree(output_dir, ignore_errors=True)
+
+
+async def _stop_task(task) -> None:
+    """对运行中的任务触发停止（置状态 + 通知流水线事件），契约见
+    docs/product-contracts.md：正在写文件的子进程随后自行止步。"""
+    if task.status == "processing":
+        await cancel_task(task.task_id)
+        cancellation.request(task.task_id)
 
 @router.get("/tasks")
 async def list_tasks(
@@ -57,6 +69,7 @@ async def delete_single_task(task_id: str):
     task = await get_task(task_id)
     if not task:
         raise HTTPException(404, "任务不存在")
+    await _stop_task(task)
     _delete_task_files(task)
     await delete_task_by_id(task_id)
     return {"status": "ok"}
@@ -66,6 +79,7 @@ async def batch_delete(task_ids: List[str]):
     for tid in task_ids:
         task = await get_task(tid)
         if task:
+            await _stop_task(task)
             _delete_task_files(task)
     await delete_tasks_by_ids(task_ids)
     return {"deleted": len(task_ids)}
@@ -80,20 +94,50 @@ async def cleanup_completed():
     await delete_tasks_by_ids(ids)
     return {"deleted": len(ids)}
 
+
+@router.post("/tasks/{task_id}/cancel")
+async def cancel_task_endpoint(task_id: str):
+    """停止任务：pending 立即变已取消；processing 在最近的检查点止步。
+    记录保留为 cancelled，之后可重新制作。"""
+    task = await get_task(task_id)
+    if not task:
+        raise HTTPException(404, "任务不存在")
+    applied = await cancel_task(task_id)
+    if not applied:
+        raise HTTPException(400, f"任务当前状态为 {task.status}，无法停止")
+    cancellation.request(task_id)
+    return {"task_id": task_id, "status": "cancelled"}
+
 # ==================== 新增：重新制作 ====================
 @router.post("/tasks/{task_id}/reprocess")
 async def reprocess_task(task_id: str):
-    """重新制作：复用同一 task_id，用最新配置重新跑流水线"""
+    """重新制作：清空中间文件后用最新配置从头完整重跑，走队列排队。"""
     task = await get_task(task_id)
     if not task:
         raise HTTPException(404, "任务不存在")
     if task.status == "processing":
-        raise HTTPException(400, "任务正在处理中，无法重新制作")
+        raise HTTPException(400, "任务正在处理中，请先停止再重新制作")
     if not task.input_video_path or not Path(task.input_video_path).exists():
         raise HTTPException(404, "源视频文件已被清理，无法重新制作")
 
-    # 启动流水线（start_pipeline 内部会重置状态、读取最新配置）
-    import asyncio
-    from backend.tasks import start_pipeline
-    asyncio.create_task(start_pipeline(task_id, Path(task.input_video_path)))
-    return {"task_id": task_id, "status": "processing"}
+    # 必须清空中间文件：否则 runner 检测到已有输出会跳过识别/翻译，重做变成假的
+    output_dir = backend_config.OUTPUT_DIR / task_id
+    if output_dir.exists():
+        shutil.rmtree(output_dir, ignore_errors=True)
+
+    await update_task(
+        task_id,
+        status="pending",
+        progress=0,
+        current_step="排队等待重做",
+        error_message=None,
+        step_progress=None,
+        step_elapsed_sec=None,
+        eta_sec=None,
+        step_started_at=None,
+        output_video_path=None,
+        output_zh_srt=None,
+        output_en_srt=None,
+        output_meta=None,
+    )
+    return {"task_id": task_id, "status": "pending"}

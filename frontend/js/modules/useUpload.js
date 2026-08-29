@@ -32,7 +32,7 @@ export function useUpload(task) {
         const idx = batchTasks.value.findIndex(t => t.status === 'processing');
         if (idx !== -1) return idx + 1;
         // 如果全部完成，显示最后一个完成的任务索引
-        const completed = batchTasks.value.filter(t => t.status === 'success' || t.status === 'failed');
+        const completed = batchTasks.value.filter(t => ['success', 'failed', 'cancelled'].includes(t.status));
         if (completed.length === batchTasks.value.length && batchTasks.value.length > 0) {
             return batchTasks.value.length;
         }
@@ -321,7 +321,7 @@ export function useUpload(task) {
         const tasks = batchTasks.value.filter(t => t.task_id && (t.status === 'pending' || t.status === 'processing'));
         if (tasks.length === 0) {
             // 如果没有 pending/processing 任务，检查是否全部完成
-            const allDone = batchTasks.value.every(t => t.status === 'success' || t.status === 'failed');
+            const allDone = batchTasks.value.every(t => ['success', 'failed', 'cancelled'].includes(t.status));
             if (allDone && pollingTimer.value) {
                 clearInterval(pollingTimer.value);
                 pollingTimer.value = null;
@@ -353,7 +353,7 @@ export function useUpload(task) {
         updateCurrentTask();
 
         // 检查是否所有任务都已结束
-        const allEnded = batchTasks.value.every(t => t.status === 'success' || t.status === 'failed');
+        const allEnded = batchTasks.value.every(t => ['success', 'failed', 'cancelled'].includes(t.status));
         if (allEnded && pollingTimer.value) {
             clearInterval(pollingTimer.value);
             pollingTimer.value = null;
@@ -369,7 +369,7 @@ export function useUpload(task) {
         }
         if (!current) {
             // 如果全部完成，找最后一个完成的任务
-            const completed = batchTasks.value.filter(t => t.status === 'success' || t.status === 'failed');
+            const completed = batchTasks.value.filter(t => ['success', 'failed', 'cancelled'].includes(t.status));
             if (completed.length > 0) {
                 current = completed[completed.length - 1];
             }

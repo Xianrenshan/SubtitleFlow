@@ -1,0 +1,204 @@
+"""任务生命周期：取消登记表、流水线检查点、翻译批循环取消、数据库状态迁移。
+
+行为契约见 docs/product-contracts.md。全部离线：
+- 数据库走 conftest 注入的临时 sqlite，不碰开发库；
+- 翻译取消用假传输层（手法同 test_translate_batch_routing.py）；
+- runner 检查点测试用假 get_task + 临时 PROJECT_ROOT，不加载模型。
+"""
+import asyncio
+import re
+import threading
+import uuid
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from backend import cancellation
+from backend.cancellation import PipelineCancelled
+from backend.database import cancel_task, create_task, get_task, init_db, update_task
+from backend.pipeline import runner, translate_online
+
+
+@pytest.fixture(autouse=True)
+def _db():
+    asyncio.run(init_db())
+
+
+def new_id():
+    return uuid.uuid4().hex
+
+
+# ========== 取消事件登记表 ==========
+def test_registry_lifecycle():
+    tid = new_id()
+    assert not cancellation.is_cancelled(tid)
+    assert cancellation.request(tid) is False, "未登记的任务不应命中"
+
+    cancellation.register(tid)
+    try:
+        assert not cancellation.is_cancelled(tid)
+        assert cancellation.request(tid) is True
+        assert cancellation.is_cancelled(tid)
+    finally:
+        cancellation.unregister(tid)
+
+    assert not cancellation.is_cancelled(tid), "反注册后不得再命中"
+
+
+def test_registry_concurrent_requests():
+    tid = new_id()
+    cancellation.register(tid)
+    try:
+        threads = [threading.Thread(target=cancellation.request, args=(tid,)) for _ in range(8)]
+        [t.start() for t in threads]
+        [t.join() for t in threads]
+        assert cancellation.is_cancelled(tid)
+    finally:
+        cancellation.unregister(tid)
+
+
+# ========== runner 检查点 ==========
+def test_runner_stops_when_task_cancelled_in_db(tmp_path, monkeypatch):
+    """DB 状态为 cancelled（含行已被删除）时，流水线必须在第一个检查点止步。"""
+    monkeypatch.setattr(runner, "PROJECT_ROOT", tmp_path)
+
+    async def fake_get_task(task_id):
+        return None  # 行不存在（删除场景）或已取消，两种都必须止步
+
+    monkeypatch.setattr(runner, "get_task", fake_get_task)
+
+    async def callback(*args, **kwargs):
+        pass
+
+    async def scenario():
+        with pytest.raises(PipelineCancelled):
+            await runner.run_pipeline(tmp_path / f"{new_id()}.mp4", {}, callback)
+
+    asyncio.run(scenario())
+
+
+def test_runner_unregister_on_cancel(tmp_path, monkeypatch):
+    """无论以何种方式退出，取消事件必须被反注册，不能泄漏。"""
+    monkeypatch.setattr(runner, "PROJECT_ROOT", tmp_path)
+
+    async def fake_get_task(task_id):
+        return SimpleNamespace(status="cancelled")
+
+    monkeypatch.setattr(runner, "get_task", fake_get_task)
+
+    async def callback(*args, **kwargs):
+        pass
+
+    async def scenario():
+        tid = new_id()
+        with pytest.raises(PipelineCancelled):
+            await runner.run_pipeline(tmp_path / f"{tid}.mp4", {}, callback)
+        assert not cancellation.is_cancelled(tid), "流水线退出后事件登记必须清理"
+
+    asyncio.run(scenario())
+
+
+# ========== 翻译批循环取消 ==========
+def _batch_items(prompt):
+    """从 prompt 里还原本批次的 [(序号, 原文)]。"""
+    body = prompt.split("待翻译文本：\n", 1)[1]
+    items = []
+    for line in body.strip().split("\n"):
+        m = re.match(r"\[(\d+)\]\s*(.*)", line.strip())
+        if m:
+            items.append((int(m.group(1)), m.group(2)))
+    return items
+
+
+def test_translate_batch_stops_before_next_batch(online_config, monkeypatch):
+    """cancel_check 命中后：当前已发出的批次跑完，但绝不再发起下一批。"""
+    calls = []
+
+    def fake_send(**kwargs):
+        items = _batch_items(kwargs["prompt"])
+        calls.append([i for i, _ in items])
+        return "\n".join(f"[{i}] 译{t}" for i, t in items)
+
+    monkeypatch.setattr(translate_online, "send_llm_request", fake_send)
+
+    online_config["online_api"]["max_lines"] = 2  # 6 行 → 3 批
+    entries = [{"index": i + 1, "start": "0", "end": "1", "text": f"l{i + 1}"} for i in range(6)]
+
+    state = {"checks": 0}
+
+    def cancel_check():
+        state["checks"] += 1
+        return state["checks"] > 1  # 第一批放行，第二批起取消
+
+    with pytest.raises(PipelineCancelled):
+        translate_online.batch_translate_online(entries, online_config, cancel_check=cancel_check)
+
+    assert calls == [[1, 2]], f"取消后不得再发起 API 调用，实际调用: {calls}"
+
+
+def test_translate_batch_runs_normally_without_cancel_check(online_config, monkeypatch):
+    """不传 cancel_check 时行为不变（默认路径回归）。"""
+    def fake_send(**kwargs):
+        items = _batch_items(kwargs["prompt"])
+        return "\n".join(f"[{i}] 译{t}" for i, t in items)
+
+    monkeypatch.setattr(translate_online, "send_llm_request", fake_send)
+
+    entries = [{"index": i + 1, "start": "0", "end": "1", "text": f"l{i + 1}"} for i in range(3)]
+    out = translate_online.batch_translate_online(entries, online_config)
+
+    assert [e["text"] for e in out] == ["译l1", "译l2", "译l3"]
+
+
+# ========== 数据库状态迁移 ==========
+def test_cancel_task_transitions_and_rejects_terminal():
+    async def scenario():
+        tid = new_id()
+        await create_task(tid, "video.mp4")
+
+        assert await cancel_task(tid) is True
+        assert (await get_task(tid)).status == "cancelled"
+        assert (await get_task(tid)).current_step == "已取消"
+
+        assert await cancel_task(tid) is False, "终态任务不得被再次取消"
+
+    asyncio.run(scenario())
+
+
+def test_cancel_task_leaves_success_untouched():
+    async def scenario():
+        tid = new_id()
+        await create_task(tid, "video.mp4")
+        await update_task(tid, status="success")
+
+        assert await cancel_task(tid) is False
+        assert (await get_task(tid)).status == "success"
+
+    asyncio.run(scenario())
+
+
+# ========== start_pipeline 不得把取消覆盖成失败 ==========
+def test_start_pipeline_keeps_cancelled_status(monkeypatch):
+    """真实时序：流水线跑着 → 停止接口置 cancelled → 检查点抛异常。
+    start_pipeline 必须保持 cancelled，而不是把状态覆盖成 failed。"""
+    from backend import tasks
+
+    tid = new_id()
+
+    async def scenario():
+        await create_task(tid, str(Path("uploads") / f"{tid}.mp4"))
+
+        async def fake_run_pipeline(video_path, config, callback):
+            # 模拟停止接口：先落库，再被检查点打断
+            await update_task(tid, status="cancelled", current_step="已取消")
+            raise PipelineCancelled("测试取消")
+
+        monkeypatch.setattr(tasks, "run_pipeline", fake_run_pipeline)
+        await tasks.start_pipeline(tid, Path(f"{tid}.mp4"))
+
+        task_row = await get_task(tid)
+        assert task_row.status == "cancelled", "取消不得被覆盖成 failed"
+        assert task_row.current_step == "已取消"
+
+    asyncio.run(scenario())

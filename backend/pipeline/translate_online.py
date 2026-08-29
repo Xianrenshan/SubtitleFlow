@@ -20,6 +20,7 @@ import litellm
 
 # 引入统一大模型请求适配层
 from backend.llm_adapter import send_llm_request, QuotaExhaustedError
+from backend.cancellation import PipelineCancelled
 
 # 二分降级的终止阈值：批次切到该行数以内仍对齐失败时，走"部分接受"兜底
 MIN_PARTIAL_BATCH_SIZE = 5
@@ -341,9 +342,13 @@ def translate_batch(texts: List[str], config: dict, system_prompt: str = "",
 
 
 def batch_translate_online(entries: List[Dict], config: dict,
-                           progress_callback=None, progress_dict=None):
+                           progress_callback=None, progress_dict=None,
+                           cancel_check=None):
     """
     批量翻译核心：在线 API 后端（采用时间无关的全包 Token 动态打包控制）
+
+    cancel_check：零参轮询函数，返回 True 表示任务已被停止，下一批开始前抛
+    PipelineCancelled（行为契约见 docs/product-contracts.md）。
     """
     api_cfg = config.get("online_api", {})
 
@@ -371,6 +376,9 @@ def batch_translate_online(entries: List[Dict], config: dict,
     i = 0
 
     while i < total:
+        if cancel_check is not None and cancel_check():
+            raise PipelineCancelled(f"翻译在 {i}/{total} 行处停止")
+
         # 动态计算基础固定开销 (Base Overhead)
         base_messages = []
         if system_prompt:

@@ -300,7 +300,8 @@ def hierarchical_analyze(entries, config, progress_callback=None, progress_dict=
     return meta
 
 
-def batch_translate(entries, video_prompt: dict, config, progress_callback=None, progress_dict=None):
+def batch_translate(entries, video_prompt: dict, config, progress_callback=None, progress_dict=None,
+                    cancel_check=None):
     """
     批量翻译入口
     """
@@ -319,16 +320,16 @@ def batch_translate(entries, video_prompt: dict, config, progress_callback=None,
             config["translation_system_prompt"] = system_prompt
         
         print(f"[batch_translate] 使用 tailored System Prompt，长度: {len(system_prompt)} 字符")
-        return batch_translate_online(entries, config, progress_callback, progress_dict)
+        return batch_translate_online(entries, config, progress_callback, progress_dict, cancel_check)
     elif backend == "local_transformers":
         return batch_translate_local(entries, config, progress_callback, progress_dict)
     else:
-        return batch_translate_online(entries, config, progress_callback, progress_dict)
+        return batch_translate_online(entries, config, progress_callback, progress_dict, cancel_check)
 
 
 def run_analysis_and_translate(en_txt_path: Path, config: dict, output_dir: Path = None,
                                progress_callback=None, progress_dict=None,
-                               video_prompt: dict = None):
+                               video_prompt: dict = None, cancel_check=None):
     if output_dir is None:
         output_dir = en_txt_path.parent
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -382,7 +383,7 @@ def run_analysis_and_translate(en_txt_path: Path, config: dict, output_dir: Path
         if progress_dict is not None:
             progress_dict["percent"] = mapped
 
-    zh_entries = batch_translate(entries, {}, config, translate_wrapper, None)
+    zh_entries = batch_translate(entries, {}, config, translate_wrapper, None, cancel_check)
     print(f"   翻译耗时 {time.time() - start_trans:.0f} 秒")
 
     zh_srt_path = output_dir / f"{safe_base_name}_zh.srt"

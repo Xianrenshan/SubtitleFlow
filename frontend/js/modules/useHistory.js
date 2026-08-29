@@ -3,7 +3,7 @@
  */
 const { ref, reactive, computed } = window.Vue;
 
-export function useHistory(task, steps, startPolling, resetMain, activeTab) {
+export function useHistory() {
     const historyTasks = ref([]);
     const historyFilter = reactive({ status: '', search: '' });
     let debounceTimer = null;
@@ -87,21 +87,28 @@ export function useHistory(task, steps, startPolling, resetMain, activeTab) {
         window.open('/api/download/crop/' + cropId, '_blank'); 
     };
 
-    const reprocessTask = async (taskId) => { 
-        try { 
-            const res = await fetch('/api/tasks/' + taskId + '/reprocess', { method: 'POST' }); 
-            const data = await res.json(); 
-            if (!res.ok) throw new Error(data.detail || '重新制作失败'); 
-            
-            steps.forEach(s => { s.active = false; s.completed = false; }); 
-            task.value = { task_id: taskId, status: 'processing', step_progress: 0, current_step: '准备开始' }; 
-            
-            activeTab.value = 'main'; 
-            startPolling(taskId); 
-            window.ElementPlus.ElMessage.success('已开始重新制作'); 
-        } catch (e) { 
-            window.ElementPlus.ElMessage.error('重新制作失败: ' + e.message); 
-        } 
+    const stopTask = async (taskId) => {
+        try {
+            const res = await fetch('/api/tasks/' + taskId + '/cancel', { method: 'POST' });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.detail || '停止失败');
+            fetchHistory();
+            window.ElementPlus.ElMessage.success('已停止');
+        } catch (e) {
+            window.ElementPlus.ElMessage.error('停止失败: ' + e.message);
+        }
+    };
+
+    const reprocessTask = async (taskId) => {
+        try {
+            const res = await fetch('/api/tasks/' + taskId + '/reprocess', { method: 'POST' });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.detail || '重新制作失败');
+            fetchHistory();
+            window.ElementPlus.ElMessage.success('已清空旧产物，重新排队处理');
+        } catch (e) {
+            window.ElementPlus.ElMessage.error('重新制作失败: ' + e.message);
+        }
     };
 
     return {
@@ -115,6 +122,7 @@ export function useHistory(task, steps, startPolling, resetMain, activeTab) {
         downloadHistoryFile,
         toggleCrops,
         downloadCropFile,
+        stopTask,
         reprocessTask
     };
 }

@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Tuple, List
 import pysubs2
 from pysubs2 import Alignment, Color
+from backend.cancellation import PipelineCancelled
 
 ASS_NEWLINE = r"\N"
 MAX_LINES = 2
@@ -248,7 +249,7 @@ def time_str_to_seconds(time_str):
 def burn_video_with_progress(video_in, ass_in, logo_in, video_out, total_duration, ffmpeg_path,
                              preview_mode=False, preview_duration=30, progress_callback=None,
                              intro_path=None, video_width=1920, video_height=1080,
-                             maxrate_bps=None, bufsize_bps=None):
+                             maxrate_bps=None, bufsize_bps=None, cancel_check=None):
     print("\n🚀 开始压制与合并处理...")
     ass_path_clean = str(Path(ass_in).as_posix()).replace(":", "\:")
 
@@ -332,6 +333,10 @@ def burn_video_with_progress(video_in, ass_in, logo_in, video_out, total_duratio
     last_percent = -1
 
     while True:
+        if cancel_check is not None and cancel_check():
+            print("\n🛑 收到停止信号，终止压制进程")
+            process.terminate()
+            raise PipelineCancelled("字幕压制被停止")
         line = process.stdout.readline()
         if not line and process.poll() is not None:
             break
@@ -366,7 +371,7 @@ def burn_video_with_progress(video_in, ass_in, logo_in, video_out, total_duratio
         return False
 
 
-def burn_subtitles(video_path, en_srt_path, zh_srt_path, output_dir=None, meta_path=None, config=None, progress_callback=None, words_json_path=None):
+def burn_subtitles(video_path, en_srt_path, zh_srt_path, output_dir=None, meta_path=None, config=None, progress_callback=None, words_json_path=None, cancel_check=None):
     if output_dir is None:
         output_dir = video_path.parent / "output"
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -423,7 +428,7 @@ def burn_subtitles(video_path, en_srt_path, zh_srt_path, output_dir=None, meta_p
         str(video_path), str(ass_path), logo_path, str(out_video),
         duration + intro_duration, ffmpeg_path, False, 30, progress_callback,
         intro_path=valid_intro_path, video_width=width, video_height=height,
-        maxrate_bps=maxrate_bps, bufsize_bps=bufsize_bps
+        maxrate_bps=maxrate_bps, bufsize_bps=bufsize_bps, cancel_check=cancel_check
     )
 
     if ass_path.exists():

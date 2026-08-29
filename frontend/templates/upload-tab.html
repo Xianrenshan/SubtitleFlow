@@ -89,6 +89,23 @@
             <div class="value">{{ etaSec != null && etaSec > 0 ? formatTime(etaSec) : '--:--' }}</div>
           </div>
         </div>
+        <div v-if="task.status === 'processing'" style="text-align: center; margin-top: 16px;">
+          <el-popconfirm title="确定停止当前任务？已产出的中间文件会保留，之后可重新制作" @confirm="stopTask(task.task_id)">
+            <template #reference> <el-button type="danger" plain>⏹ 停止任务</el-button> </template>
+          </el-popconfirm>
+        </div>
+      </div>
+    </div>
+
+    <!-- 已取消状态 -->
+    <div v-if="task.status === 'cancelled'">
+      <div style="text-align: center; padding: 20px 0;">
+        <div style="font-size: 48px;">⏹️</div>
+        <h2 style="margin: 10px 0; color: var(--text-secondary);">任务已停止</h2>
+        <p style="color: var(--text-secondary);">可在「任务历史」中重新制作或删除该任务</p>
+      </div>
+      <div style="text-align: center;">
+        <el-button @click="resetMain" type="info" text>处理另一个视频</el-button>
       </div>
     </div>
 
@@ -138,7 +155,7 @@
       <div v-for="(t, idx) in batchTasks" :key="t.task_id" style="display: flex; align-items: center; justify-content: space-between; padding: 8px 0; border-bottom: 1px solid var(--border);">
         <span style="font-weight: 500;">{{ idx+1 }}. {{ t.filename }}</span>
         <el-tag :type="t.status === 'success' ? 'success' : t.status === 'failed' ? 'danger' : t.status === 'processing' ? 'warning' : 'info'" size="small">
-          {{ t.status === 'pending' ? '等待中' : t.status === 'processing' ? '处理中' : t.status === 'success' ? '已完成' : '已终止' }}
+          {{ t.status === 'pending' ? '等待中' : t.status === 'processing' ? '处理中' : t.status === 'success' ? '已完成' : t.status === 'cancelled' ? '已取消' : '已终止' }}
         </el-tag>
       </div>
     </div>

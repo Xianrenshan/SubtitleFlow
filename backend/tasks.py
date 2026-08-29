@@ -2,9 +2,10 @@ import asyncio
 import subprocess
 from pathlib import Path
 from datetime import datetime
-from backend.database import update_task, get_task, get_oldest_pending, get_all_pending_except, bulk_fail_pending
+from backend.database import update_task, get_task, get_oldest_pending
 from backend.pipeline.runner import run_pipeline
 from backend.config import backend_config, config_manager
+from backend.cancellation import PipelineCancelled
 
 # 全局锁，保证同一时间只有一个消费者在取任务
 _consumer_lock = asyncio.Lock()
@@ -105,11 +106,14 @@ async def start_pipeline(task_id: str, video_path: Path):
             "error_message": None
         }
         await update_task(task_id, **update_data)
+    except PipelineCancelled as e:
+        # 取消请求已由 API 层置为 cancelled，这里只需干净止步：
+        # 不覆盖状态，也不向上抛——否则会被消费者误当成失败连坐其他排队任务。
+        print(f"[tasks] 🛑 任务 {task_id} 已停止: {e}")
     except Exception as e:
         import traceback
         traceback.print_exc()
         await update_task(task_id, status="failed", error_message=str(e))
-        # 重新抛出异常，让消费者捕获并处理批量终止
         raise
 
 # ---------- 格式转换辅助函数（不变） ----------
@@ -228,19 +232,9 @@ async def consumer_loop():
                 await start_pipeline(task_id, video_path)
                 # 执行成功，继续循环
             except Exception as e:
-                # 当前任务失败，已经由 start_pipeline 内部更新为 failed
-                # 现在需要终止所有剩余的 pending 任务
-                error_msg = f"批量处理因任务 {task_id} 失败而终止: {str(e)}"
-                print(f"[consumer] ❌ 任务 {task_id} 失败，终止后续 pending")
-
-                # 获取所有其他 pending 任务
-                pending_list = await get_all_pending_except(task_id)
-                if pending_list:
-                    pending_ids = [t.task_id for t in pending_list]
-                    await bulk_fail_pending(pending_ids, error_msg)
-                    print(f"[consumer] 已终止 {len(pending_ids)} 个排队任务")
-                # 继续循环（此时已无 pending，会进入休眠）
-            # 如果 start_pipeline 内部出现未捕获异常，但我们已经捕获并处理，继续循环
+                # 失败隔离：start_pipeline 已把本任务标为 failed，
+                # 排队中的其他任务照常处理（契约见 docs/product-contracts.md）
+                print(f"[consumer] ❌ 任务 {task_id} 失败，继续处理下一个排队任务: {e}")
 
         # 每次处理完一个任务，短暂休眠避免空转
         await asyncio.sleep(1)
