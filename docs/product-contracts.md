@@ -27,6 +27,9 @@
 - **提交即定序**：点「开始处理」时，按文件**选择顺序**逐个建立 `uploading` 记录；
   `created_at` 即提交时刻，因此队列顺序天然等于选择顺序（见「批量提交与角标」）。
 - 文件上传完成后，该记录由 `uploading` 翻转为 `pending` 入队。
+  **这个翻转是带状态守卫的**：仅当记录此刻仍处于 `uploading` 时才生效。
+  已进入终态（`cancelled` / `success` / `failed`）的记录，不得被任何上传后续改写回 `pending`——
+  否则"停止"会被迟到的上传完成悄悄撤销。
 - 消费者**只取 `pending`**（`backend/tasks.py` consumer_loop + `database.get_oldest_pending`），
   因此 `uploading` 记录不会被提前执行；同一时间最多一个任务在 `processing`（串行）。
 - `cancelled` 可作用于 `uploading` / `pending` / `processing`；
@@ -36,6 +39,10 @@
 
 - **pending**：立即变为 `cancelled`，不再被消费者取走。
 - **uploading**：置为 `cancelled`；尚未传完的文件无需再处理，记录保留可删除。
+  停止之后到达的上传后续按"**停止即止损**"处理：
+  - 服务端**拒绝继续接收分片**（返回 4xx），不再白白吃掉剩余带宽；
+  - 已合并出的视频**直接丢弃**并清理上传会话目录，记录保持 `cancelled`，**不入队**；
+  - 前端不得把这条记录显示成分片失败造成的"失败"——它是用户主动停止的，必须仍然显示"已取消"。
 - **processing**：在**最近的检查点**停下。检查点位置：
   1. 每个流水线步骤开始之前（runner）；
   2. 翻译循环每一批开始之前（`batch_translate_online` / 本地后端同理）；
@@ -120,8 +127,9 @@
   保证角标 `N` 恒定、`[n/N]` 刷新前后一致。
 - **停止入口**：`uploading` / `pending` / `processing` 均可在处理中心（主卡片 + 批次弹窗）
   与历史页停止。
-- 守门测试：`tests/test_task_lifecycle.py`「提交即定序（批量队列）」一组
-  （登记为 `uploading` 且带 `batch_id`、`uploading` 不被消费、按提交顺序取任务、可取消）。
+- 守门测试：`tests/test_task_lifecycle.py`「提交即定序（批量队列）」与「停止即止损」两组
+  （登记为 `uploading` 且带 `batch_id`、`uploading` 不被消费、按提交顺序取任务、可取消、
+  `mark_upload_pending` 只从 `uploading` 翻转、已停止的任务不被迟到的上传完成复活）。
 
 ---
 

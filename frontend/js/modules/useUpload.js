@@ -181,7 +181,8 @@ export function useUpload(task) {
         const entry = batchTasks.value.find(t => t.uploadId === uploadId);
         if (entry) {
             entry.task_id = completeData.task_id;
-            entry.status = completeData.status === 'ready_for_subtitle' ? 'pending' : 'pending';
+            // 服务端已按「停止即止损」丢弃产物：保持显示已取消，不要谎报成排队中
+            entry.status = completeData.discarded ? 'cancelled' : 'pending';
             delete entry.uploadId;
         }
 
@@ -210,7 +211,7 @@ export function useUpload(task) {
 
             // 上传完成 → 该条目进入排队（后端已同步置为 pending）
             const entry = batchTasks.value.find(t => t.task_id === taskId);
-            if (entry) {
+            if (entry && entry.status === 'uploading') {
                 entry.status = 'pending';
             }
 
@@ -220,8 +221,13 @@ export function useUpload(task) {
 
             return taskId;
         } catch (e) {
-            // 上传失败，标记为 failed
             const entry = batchTasks.value.find(t => t.task_id === taskId);
+            if (entry && entry.status === 'cancelled') {
+                // 用户已停止：后端会拒绝后续分片（409），这是预期结果。
+                // 既不能把它显示成"失败"，也不能让它冒泡打断同批其他文件的上传。
+                return taskId;
+            }
+            // 上传失败，标记为 failed
             if (entry) {
                 entry.status = 'failed';
                 entry.error = e.message;

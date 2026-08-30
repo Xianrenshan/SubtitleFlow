@@ -9,8 +9,7 @@ from pydantic import BaseModel
 import pysubs2
 
 from backend.config import backend_config, PROJECT_ROOT
-from backend.database import create_task, get_task, register_batch_tasks, update_task
-# 不再导入 start_pipeline
+from backend.database import create_task, get_task, register_batch_tasks, mark_upload_pending
 
 router = APIRouter()
 
@@ -149,9 +148,11 @@ async def upload_video(file: UploadFile = File(...), subtitle: UploadFile = File
 
     file_size = video_path.stat().st_size
     if existing:
-        # 翻转：uploading → pending，回填文件信息
-        await update_task(task_id, input_video_path=str(video_path), file_size=file_size,
-                          status="pending", current_step="排队等待处理")
+        # 带状态守卫的翻转：记录已被停止/删除时绝不重新入队（契约：停止即止损）
+        if not await mark_upload_pending(task_id, str(video_path), file_size):
+            video_path.unlink(missing_ok=True)
+            print(f"[upload] 🛑 任务 {task_id[:8]} 已不在 uploading 状态，丢弃上传文件")
+            return {"task_id": task_id, "status": "discarded", "discarded": True}
     else:
         await create_task(task_id, str(video_path), original_filename=file.filename, file_size=file_size)
 
@@ -212,6 +213,13 @@ async def upload_chunk(
     if chunk_index < 0 or chunk_index >= meta["total_chunks"]:
         raise HTTPException(400, f"分片索引越界: {chunk_index} (总数: {meta['total_chunks']})")
 
+    # 停止即止损：记录已被停止/删除时不再接收剩余分片（契约见 docs/product-contracts.md）
+    registered_task_id = meta.get("task_id")
+    if registered_task_id:
+        task = await get_task(registered_task_id)
+        if task and task.status != "uploading":
+            raise HTTPException(409, f"任务已停止（当前状态 {task.status}），不再接收分片")
+
     session_dir = _get_session_dir(upload_id)
     chunk_path = session_dir / f"chunk_{chunk_index}"
     with open(chunk_path, "wb") as f:
@@ -257,26 +265,19 @@ async def complete_upload(upload_id: str = Query(...), has_subtitle: bool = Quer
                 shutil.copyfileobj(in_f, out_f)
 
     shutil.rmtree(session_dir, ignore_errors=True)
-    meta["status"] = "completed"
-    meta["task_id"] = task_id
 
     file_size = video_path.stat().st_size
     if registered_task_id:
-        # 翻转：uploading → pending，回填文件信息
-        await update_task(task_id, input_video_path=str(video_path), file_size=file_size,
-                          status="pending", current_step="排队等待处理")
+        # 带状态守卫的翻转：记录已被停止/删除时绝不重新入队（契约：停止即止损）
+        if not await mark_upload_pending(task_id, str(video_path), file_size):
+            video_path.unlink(missing_ok=True)
+            print(f"[upload] 🛑 任务 {task_id[:8]} 已不在 uploading 状态，"
+                  f"丢弃已合并视频，不重新入队")
+            return {"task_id": task_id, "status": "discarded", "discarded": True}
     else:
         await create_task(task_id, str(video_path), original_filename=meta["filename"], file_size=file_size)
 
-    # 如果有字幕，保存（保留逻辑）
-    # 注意：在分片场景下，字幕需要单独上传，此处不处理
-    # 但如果 has_subtitle 为 True，前端会后续调用 /upload/subtitle
-
-    # ❌ 删除原有的立即启动流水线代码
-    # import asyncio
-    # asyncio.create_task(start_pipeline(task_id, video_path))
-
-    return {"task_id": task_id, "status": "ready_for_subtitle" if has_subtitle else "processing"}
+    return {"task_id": task_id, "status": "ready_for_subtitle" if has_subtitle else "pending"}
 
 @router.post("/upload/subtitle")
 async def upload_subtitle(task_id: str = Query(...), subtitle: UploadFile = File(...)):
@@ -287,12 +288,7 @@ async def upload_subtitle(task_id: str = Query(...), subtitle: UploadFile = File
     # 保存并校验字幕
     _save_and_validate_subtitle(task_id, task.original_filename, subtitle)
 
-    # ❌ 删除原有的立即启动流水线代码
-    # import asyncio
-    # from pathlib import Path
-    # asyncio.create_task(start_pipeline(task_id, Path(task.input_video_path)))
-
-    return {"task_id": task_id, "status": "processing"}
+    return {"task_id": task_id, "status": "ok"}
 
 @router.get("/upload/status/{upload_id}")
 async def upload_status(upload_id: str):

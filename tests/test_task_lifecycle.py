@@ -17,7 +17,7 @@ import pytest
 from backend import cancellation
 from backend.cancellation import PipelineCancelled
 from backend.database import (
-    cancel_task, create_task, get_task, init_db, update_task,
+    cancel_task, create_task, get_task, init_db, update_task, mark_upload_pending,
     register_batch_tasks, get_oldest_pending,
 )
 from backend.pipeline import runner, translate_online
@@ -303,3 +303,37 @@ def test_cancel_uploading_task():
         assert (await get_task(ids[0])).status == "cancelled"
 
     asyncio.run(scenario())
+
+
+# ========== 停止即止损：上传后续不得复活已停止的任务 ==========
+def test_mark_upload_pending_flips_uploading_to_pending():
+    async def scenario():
+        tid = new_id()
+        await register_batch_tasks(uuid.uuid4().hex, [{"task_id": tid, "filename": "a.mp4"}])
+        flipped = await mark_upload_pending(tid, "uploads/a.mp4", 123)
+        return flipped, await get_task(tid)
+
+    flipped, row = asyncio.run(scenario())
+    assert flipped is True, "仍在 uploading 的记录没能翻转成 pending"
+    assert row.status == "pending" and row.input_video_path == "uploads/a.mp4" and row.file_size == 123
+
+
+def test_cancelled_task_is_not_resurrected_by_late_upload():
+    """用户点过停止后，迟到的「上传完成」绝不能把它重新入队。
+
+    契约：docs/product-contracts.md「停止 / uploading」。
+    """
+    async def scenario():
+        tid = new_id()
+        await register_batch_tasks(uuid.uuid4().hex, [{"task_id": tid, "filename": "a.mp4"}])
+        assert await cancel_task(tid) is True
+
+        flipped = await mark_upload_pending(tid, "uploads/a.mp4", 123)
+        row = await get_task(tid)
+        queued = await get_oldest_pending()
+        return flipped, row, queued
+
+    flipped, row, queued = asyncio.run(scenario())
+    assert flipped is False, "已停止的任务被迟到的上传完成重新入队了"
+    assert row.status == "cancelled" and row.current_step == "已取消", "停止状态被上传后续改写"
+    assert queued is None or queued.task_id != row.task_id, "cancelled 记录仍会被消费者取走"

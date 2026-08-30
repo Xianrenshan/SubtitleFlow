@@ -3,11 +3,29 @@ from fastapi.staticfiles import StaticFiles
 from pathlib import Path
 from contextlib import asynccontextmanager
 import asyncio
+import sys
 
 from backend.api import router as api_router
 from backend.database import init_db
 from backend.config import backend_config
 from backend.tasks import consumer_loop
+
+
+def _ensure_utf8_console():
+    """stdout/stderr 被重定向到文件或管道时，Windows 会退回 locale 编码（中文机 = cp936），
+    而 print 里大量 emoji ⇒ UnicodeEncodeError 抛在 to_thread 的 worker 线程里，把任务打成 failed。
+    已是 UTF-8 的流（交互式控制台）不动。"""
+    for name in ("stdout", "stderr"):
+        stream = getattr(sys, name, None)
+        if (getattr(stream, "encoding", "") or "").lower() in ("utf-8", "utf8"):
+            continue
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, OSError, ValueError):
+            pass  # 流被替换成不可重配置的对象（如测试捕获），保持原样
+
+
+_ensure_utf8_console()
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):

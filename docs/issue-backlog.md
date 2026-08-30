@@ -40,6 +40,18 @@
   影响：谁以后加个建 pending 记录的用例，就会看到"跟我改动无关的测试莫名红了"。
   修法方向：给 `_db` fixture 加每例清表，或让队列断言按 `batch_id`/`task_id` 收窄查询范围。
 
+### 第 2 轮（2026-08-30）：P0-2 + P1-37 + P2-16 局部
+
+| 条目 | 改法 | 验证 |
+|---|---|---|
+| P0-2 停止的上传任务被复活 | **契约先行**：`docs/product-contracts.md` 状态机节加上"翻转带状态守卫"、停止节加"**停止即止损**"三条（拒收迟到分片 / 合并产物丢弃不入队 / 前端不得显示成失败）。实现：新增 `database.mark_upload_pending()` 做 `WHERE status='uploading'` 的单条条件 UPDATE 并返回是否生效；`upload.py` 两处无条件写 `pending` 全部改走它，未生效则删除已合并视频、清理会话、返回 `discarded`；`upload_chunk` 在记录已非 `uploading` 时返回 409 | 新增 2 条 DB 级测试（正常翻转 / 已停止不被复活且不被消费者取走）。另用 `TestClient` 跑端点级三场景，全部 PASS：①分片传完→停止→complete 返回 `discarded`、DB 仍 `cancelled`、合并文件不残留、不入队；②传到一半停止→后续分片 409；③**未停止的正常上传仍能翻转为 `pending` 且文件落盘**（反向对照，确认没把好路径改坏） |
+| P1-37 stdout 重定向即崩 | `backend/main.py` 导入期 `_ensure_utf8_console()`：仅当流的编码不是 UTF-8 时才 `reconfigure(encoding="utf-8", errors="replace")`，交互式控制台（本就 UTF-8）不动；流被替换成不可重配置对象时静默跳过 | 新增 `tests/test_stdout_encoding.py`（3 条）。另做 A/B 实测：同一 `reconstruct_and_save` 调用接管道，不导入 main 时抛 `UnicodeEncodeError: 'gbk' codec can't encode '\U0001f680'`，导入后打印成功 |
+| P2-16 局部 | 前端 `useUpload.js`：上传成功只在条目仍为 `uploading` 时才显示排队中；catch 里若已被用户停止则按预期吞掉（不改状态、**也不冒泡打断同批其他文件**——否则新加的 409 会让 P2-16 的"一失败拖垮整批"更容易触发） | `node --check` 通过。**未跑 UI** |
+| 顺手 | `upload.py` 两处与库不符的返回值：`/upload/complete` 的 `status:"processing"` → `"pending"`、`/upload/subtitle` 的 `"processing"` → `"ok"`（已 grep 确认前端不消费该字段，只读 `detail`）；删掉 rmtree 后对 meta 的死写与两段注释掉的旧启动代码；`useUpload.js:184` 那个两分支同值的三元式 | 全量测试与端点场景 ③ 均覆盖 |
+
+全量：`169 passed` → **`174 passed`**，pytest 退出码 0；契约两处改动同步在
+`docs/product-contracts.md`（状态机 / 停止 / 守门测试清单三处）。
+
 ---
 
 ## P0 — 会拿到错成品 / 卡死 / 资源失控
@@ -55,7 +67,7 @@
 
 > 顺带：这个静默机制本身值得记一笔，见 P1-9。
 
-### 2. 已停止的"上传中"任务，上传完成时被复活入队 `核对`
+### 2. 已停止的"上传中"任务，上传完成时被复活入队 `核对` ✅已修（第 2 轮，契约先行）
 `backend/api/upload.py:264-267`（分片）和 `:151-154`（整体上传）无条件把状态写成 `pending`。
 `cancel_task`（`database.py:91`）允许从 `uploading` 取消，但前端停止（`useUpload.js:484`）不 abort 已在飞行中的请求，
 于是：**用户点了"停止" → 分片继续传完 → 记录翻回 pending → 消费者重新起跑**。
@@ -134,7 +146,7 @@ vs `step4_burn_subtitles.py:63,66-70` = 1.2 / 28 / 20 / 0.08 / 0.055。
 vs `translate_online.py:202` 1024 与 config.json 的 1024 / 0.2 / 3000 / 16 / 5000。
 只在"键缺失"场景暴露，但那正是最需要一致的场景。
 
-### 37. stdout 一旦被重定向，流水线在第一个 emoji print 处崩掉 `实测`（第 1 轮新发现）
+### 37. stdout 一旦被重定向，流水线在第一个 emoji print 处崩掉 `实测` ✅已修（第 2 轮）
 第 1 轮验证时用 `python ... | tail` 跑一个全假步骤的 `run_pipeline`，直接抛：
 
 ```
@@ -181,7 +193,7 @@ GET 出去的配置里对 `api_key` 做掩码回显（只留末 4 位），同�
 `crop.py:111` → `crop_service.py:179,196`（整段 ffmpeg，无 timeout）都在 `async def` 里直接执行。
 大文件上传或裁剪期间，所有轮询请求一起卡住。
 
-### 16. 一个文件失败会拖住整批 `核对`
+### 16. 一个文件失败会拖住整批 `核对` ⚠️部分已修（第 2 轮：用户停止不再被显示成失败、也不再打断同批）
 `useUpload.js:283-289` 用 `Promise.all`，一 reject 就跳出：其余分片不再上传，
 但 `register-batch` 已按 N 建好 `uploading` 记录（`upload.py:114`）⇒ **没传的记录永久显示"上传中"**。
 且 `:227` 把失败原因写在 `entry.error`，而轮询与模板只认 `error_message`（`:355`、`upload-tab.html:144`）⇒ 失败原因根本不展示。
@@ -258,9 +270,10 @@ GET 出去的配置里对 `api_key` 做掩码回显（只留末 4 位），同�
 - `file_cleaner.py` 整模块（见 P0-6）
 - `step3:90 split_chinese_line` 生产零调用，**只被 `tests/test_subtitle_parsing.py:128,133` 使用** ⇒ 测试在守死代码
 - `heartbeat.py:10-11` 的 `get_eta` / `interval` 两个参数没有任何调用者传过
-- 前端：`upload.py:279` 返回 `processing` 而库里是 `pending`；`history.py:79` batch-delete 前端从不调用；
+- 前端：~~`upload.py:279` 返回 `processing` 而库里是 `pending`~~ ✅已清（第 2 轮，含 `/upload/subtitle` 同毛病）；
+  ~~`useUpload.js:184` 三元两分支同值~~ ✅已清（第 2 轮）；`history.py:79` batch-delete 前端从不调用；
   `useUpload.js:61 removeSelectedFile` 未被模板引用（⇒ **没法从待传列表里移除文件**，`el-upload` 也没接 `:on-remove`）；
-  `useUpload.js:27,147,168` 的 `totalChunksSum/uploadedChunksSum` 算完不用；`useUpload.js:184` 三元两分支同值
+  `useUpload.js:27,147,168` 的 `totalChunksSum/uploadedChunksSum` 算完不用
 
 ### 31. 永真 / 空转断言（测试绿了但没测到东西）
 - `test_subtitle_layout.py:60-65` 断言 `lo<=n<=hi`，而被测实现本身就是 `max(25,min(x,55))` 钳制 ⇒ 恒真，8 种参数化全部无意义
@@ -327,18 +340,24 @@ GET 出去的配置里对 `api_key` 做掩码回显（只留末 4 位），同�
 
 ---
 
-## 如果要动手，建议的顺序（第 1 轮已完成，其余未实施）
+## 如果要动手，建议的顺序
 
-1. ~~**P0-1 心跳泄漏**~~ ✅ 已完成（第 1 轮，连带 P1-9 线索与 P2-20 前半）。
-1b. **P1-37 stdout 重定向即崩** —— 一行入口改动 + 已有实测复现路径，性价比最高，建议下一轮先做。
-    **P1-38 绑地址与密钥回显** —— 但 `0.0.0.0 → 127.0.0.1` 会改变访问方式（若你从手机/别的机器打开页面就会失效），
-    动手前必须先问一句"这服务需不需要局域网访问"。密钥掩码那半可以无条件先做。
-2. **P0-2 取消复活 + P2-16 失败原因字段名** —— 都属于生命周期/契约，按 AGENTS 规则**先改 `docs/product-contracts.md` 再改代码并同步 `test_task_lifecycle.py`**。
-3. **P1-7/8/10 配置三件**（硬覆写后端、死 ollama 段、GET 失败清空密钥）—— 共同根因是"配置项与消费者没有单一事实源"，
-   `test_config_contract.py` 值得从"正则扫字面量"升级成"从入口做 import 可达性检查"，顺手把 `extra="forbid"` 和 `loadConfig` 的吞错一起收掉。
-4. **P0-3 未翻译混入 + P2-22 失败信息** —— 一起改最划算：兜底行打个 `untranslated_lines` 标记进 meta 与 error_message，前端展示出来。
-5. **P0-5 子进程 + P2-21 取消粒度** —— 统一 ffmpeg 调用的 timeout / stdin / wait 三件套，顺带把检查点补进 `hierarchical_analyze`。
-6. **P0-6 清理器** —— 先把判据从"按 mtime 删源视频"改成"只删终态任务且非排队中"，再接进 lifespan。
-7. **P3-31/32 测试盲区** —— 优先级最低但别忘：P0-1 和 P1-9 能长期潜伏，本质都是"测试没跑到那段"。
+1. ~~**P0-1 心跳泄漏**~~ ✅ 第 1 轮（连带 P1-9 线索与 P2-20 前半）。
+2. ~~**P1-37 stdout 重定向即崩**~~ ✅ 第 2 轮。
+3. ~~**P0-2 取消复活**~~ ✅ 第 2 轮（契约先行；连带 P2-16 的"停止被显示成失败"与两处误导返回值）。
+4. **第 3 轮候选：配置读写收口一批** —— P1-10（GET 失败后保存会清空密钥）+ P1-38 的密钥掩码
+   + `ConfigUpdate` 缺 `extra="forbid"`（拼错段名返回 200 却什么都没写）。
+   三者都在 `useConfig.js` ↔ `api/config.py` ↔ `ConfigManager._deep_merge` 这一条线上，一起改最省。
+   注意掩码与"不覆写"必须同轮落地：只掩码不回写保护，等于把 P1-10 换个方式触发。
+5. **需要你先决策，别当纯 bug 改**：P1-7 / P1-8（`translate_backend` 被硬覆写、`ollama` 整段零消费者、
+   `local_translation` 不可达）。两条路：**(a) 整段删掉**（连同 `ollama_utils.py`、`translate_local.py`、
+   设置页两个不可用选项、readme 的方案 B/C）；**(b) 真把本地后端接回来**（要重新设计分支与配置校验）。
+   选 (a) 是清扫，选 (b) 是加功能——取决于你现在还用不用本地模型翻译。
+6. **P0-3 未翻译混入 + P2-22 失败信息** —— 一起改最划算：兜底行打个 `untranslated_lines` 标记进 meta 与 error_message，前端展示出来。
+7. **P0-5 子进程 + P2-21 取消粒度** —— 统一 ffmpeg 调用的 timeout / stdin / wait 三件套，顺带把检查点补进 `hierarchical_analyze`。
+8. **P0-6 清理器** —— 先把判据从"按 mtime 删源视频"改成"只删终态任务且非排队中"，再接进 lifespan。
+9. **P2-14 列表接口补字段**（刷新后进度环归零）+ P2-15 `async def` 里的同步重活 —— 一起做能看到明显体验改善。
+10. **P3-31/32 测试盲区** —— 优先级最低但别忘：P0-1 和 P1-9 能长期潜伏，本质都是"测试没跑到那段"。
 
-**本轮没有改动任何源码。** AGENTS.md 要求的全绿基线保持原状（实测 `165 passed`）。
+本文档诞生于纯排查那一轮（当时未动源码）；第 1、2 轮已各自改动源码并单独提交。
+全量基线：`165 passed`（排查时）→ `169`（第 1 轮）→ **`174`（第 2 轮）**。

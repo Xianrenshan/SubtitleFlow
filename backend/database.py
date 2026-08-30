@@ -63,6 +63,23 @@ async def register_batch_tasks(batch_id: str, items: list[dict]) -> list[str]:
         await session.commit()
     return created_ids
 
+async def mark_upload_pending(task_id: str, input_video_path: str, file_size: int) -> bool:
+    """把 `uploading` 翻转为 `pending` 入队，**仅当记录此刻仍处于 uploading**。
+
+    返回 False 表示记录已被停止或删除：调用方必须丢弃已合并的上传产物，
+    绝不能把它重新入队（否则用户点过的"停止"会被迟到的上传完成悄悄撤销）。
+    契约见 docs/product-contracts.md「停止 / uploading」。
+    """
+    async with AsyncSessionLocal() as session:
+        result = await session.execute(
+            update(TaskDB)
+            .where(TaskDB.task_id == task_id, TaskDB.status == TaskStatus.UPLOADING.value)
+            .values(input_video_path=input_video_path, file_size=file_size,
+                    status=TaskStatus.PENDING.value, current_step="排队等待处理")
+        )
+        await session.commit()
+        return result.rowcount > 0
+
 async def update_task(task_id: str, expected_step: str = None, **kwargs) -> None:
     async with AsyncSessionLocal() as session:
         stmt = update(TaskDB).where(TaskDB.task_id == task_id)
