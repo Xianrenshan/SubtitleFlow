@@ -32,7 +32,7 @@
       </div>
 
       <div class="config-row"><span>API 地址</span><el-input v-model="configForm.online_api.base_url" placeholder="https://api.openai.com" style="width: 300px;" /></div>
-      <div class="config-row"><span>API 密钥</span><el-input v-model="configForm.online_api.api_key" type="password" show-password placeholder="sk-..." style="width: 300px;" /></div>
+      <div class="config-row"><span>API 密钥</span><el-input v-model="configForm.online_api.api_key" type="password" show-password placeholder="sk-..." style="width: 300px;" /><span class="desc" style="margin-left: 10px;">出于安全只回显末 4 位；不改动即保留原密钥</span></div>
       <div class="config-row"><span>模型名称</span><el-input v-model="configForm.online_api.model" placeholder="gpt-3.5-turbo / deepseek-chat" style="width: 200px;" /></div>
       <div style="margin-top: 16px;">
         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;"> <span style="font-weight: 600; font-size: 15px;">备用 API（额度耗尽时自动切换）</span> <el-button type="primary" plain size="small" @click="addFallback">+ 添加备用</el-button> </div>
@@ -83,5 +83,8 @@
       <el-input v-model="configForm.intro.video_path" placeholder="例如：D:/materials/intro.mp4" style="width: 300px;" />
     </div>
   </div>
-  <el-button type="primary" @click="saveConfig" size="large" style="align-self: flex-end;"> {{ configSaved ? '已保存' : '保存配置' }} </el-button>
+  <div style="align-self: flex-end; display: flex; align-items: center; gap: 12px;">
+    <span v-if="!configLoaded" style="font-size: 13px; color: #d4380d;">配置未加载成功（{{ configLoadError || '未知原因' }}），为避免覆盖真实配置已禁用保存</span>
+    <el-button type="primary" @click="saveConfig" :disabled="!configLoaded" size="large"> {{ configSaved ? '已保存' : '保存配置' }} </el-button>
+  </div>
 </div>

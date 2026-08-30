@@ -1,5 +1,5 @@
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 from typing import Any, Dict, List, Optional
 from backend.config import config_manager
 
@@ -91,6 +91,10 @@ class IntroConfig(BaseModel):
     video_path: str = ""
 
 class ConfigUpdate(BaseModel):
+    # 未知情报必须吵出来：曾经出现过前端提交 `subtitle` 而后端只认 `subtitle_reconstruction`，
+    # 默认"忽略多余键"让接口返回 200 却什么都没写，整节调参静默失效。
+    model_config = ConfigDict(extra="forbid")
+
     features: Optional[FeaturesConfig] = None
     ollama: Optional[OllamaConfig] = None
     whisper: Optional[WhisperConfig] = None
@@ -103,14 +107,72 @@ class ConfigUpdate(BaseModel):
     logo_path: Optional[str] = None
     intro: Optional[IntroConfig] = None
 
+
+# 密钥只在服务端落地，绝不下发原文：本服务绑 0.0.0.0 供手机/平板访问，任何同网段访客都能 GET 到配置。
+MASK_PREFIX = "****"
+
+
+def _mask_key(value: str) -> str:
+    if not value:
+        return ""
+    return f"{MASK_PREFIX}{value[-4:]}" if len(value) > 4 else MASK_PREFIX
+
+
+def _mask_secrets(config: dict) -> dict:
+    """就地把配置里的在线 API 密钥换成掩码（只保留末 4 位）。"""
+    api = config.get("online_api")
+    if isinstance(api, dict):
+        if api.get("api_key"):
+            api["api_key"] = _mask_key(api["api_key"])
+        for fb in api.get("fallbacks") or []:
+            if isinstance(fb, dict) and fb.get("api_key"):
+                fb["api_key"] = _mask_key(fb["api_key"])
+    return config
+
+
+def _is_masked(value) -> bool:
+    return isinstance(value, str) and value.startswith(MASK_PREFIX)
+
+
+def _restore_masked_keys(changes: dict, current: dict) -> None:
+    """提交回来的密钥若仍是掩码（用户没动那一栏），就还原成服务端真值再合并。
+
+    没有这一步，掩码会被当成新密钥写进 config.json，直接毁掉真实密钥。
+    """
+    changed_api = changes.get("online_api")
+    if not isinstance(changed_api, dict):
+        return
+    current_api = current.get("online_api") or {}
+
+    if _is_masked(changed_api.get("api_key")):
+        changed_api["api_key"] = current_api.get("api_key", "")
+
+    changed_fallbacks = changed_api.get("fallbacks")
+    if isinstance(changed_fallbacks, list):
+        current_fallbacks = current_api.get("fallbacks") or []
+        for i, fb in enumerate(changed_fallbacks):
+            if not isinstance(fb, dict) or not _is_masked(fb.get("api_key")):
+                continue
+            match = next(
+                (c for c in current_fallbacks
+                 if c.get("base_url") == fb.get("base_url") and c.get("model") == fb.get("model")),
+                None,
+            )
+            if match is None:
+                raise HTTPException(
+                    422, f"备用 API 第 {i + 1} 条是新端点，请填写真实的 api_key（掩码值不可提交）")
+            fb["api_key"] = match.get("api_key", "")
+
+
 @router.get("/config")
 async def get_config():
-    return config_manager.get_all()
+    return _mask_secrets(config_manager.get_all())
 
 @router.post("/config")
 async def update_config(update: ConfigUpdate):
-    changes = update.dict(exclude_unset=True)
+    changes = update.model_dump(exclude_unset=True)
     if not changes:
         raise HTTPException(400, "没有提供要更新的配置")
+    _restore_masked_keys(changes, config_manager.get_all())
     config_manager.update(changes)
     return {"status": "ok", "message": "配置已更新"}

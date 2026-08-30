@@ -24,6 +24,20 @@ export function useConfig() {
 
     const topicPreset = ref('');
     const configSaved = ref(false);
+    const configLoaded = ref(false);      // 只有拉取成功过才允许保存
+    const configLoadError = ref('');
+
+    // FastAPI 的 422 detail 是一堆 {loc, msg}，直接显示等于没显示
+    const _describeConfigError = (data) => {
+        const detail = data && data.detail;
+        if (typeof detail === 'string') return detail;
+        if (Array.isArray(detail)) {
+            return detail
+                .map(d => ((d.loc || []).slice(1).join('.') || '请求体') + '：' + (d.msg || ''))
+                .join('；');
+        }
+        return '';
+    };
 
     const PROVIDER_PRESETS = {
         'openai': { base_url: 'https://api.openai.com', model: 'gpt-3.5-turbo' },
@@ -83,6 +97,11 @@ export function useConfig() {
     };
 
     const saveConfig = async () => {
+        if (!configLoaded.value) {
+            // 表单里还是初始硬编码假值，此时保存会把真密钥与备用 API 整体覆盖掉
+            window.ElementPlus.ElMessage.error('配置尚未加载成功，为避免覆盖真实配置已拒绝保存，请刷新页面重试');
+            return;
+        }
         try {
             const res = await fetch('/api/config', { 
                 method: 'POST', 
@@ -93,7 +112,11 @@ export function useConfig() {
                 configSaved.value = true; 
                 window.ElementPlus.ElMessage.success('配置保存成功'); 
                 setTimeout(() => { configSaved.value = false; }, 2000); 
-            } else throw new Error('保存失败');
+            } else {
+                // 把后端 detail 摊开显示：422 里的字段名就是用户该改的地方
+                const data = await res.json().catch(() => ({}));
+                throw new Error(_describeConfigError(data) || '保存失败');
+            }
         } catch (e) { 
             window.ElementPlus.ElMessage.error('保存失败: ' + e.message); 
         }
@@ -101,18 +124,30 @@ export function useConfig() {
 
     const loadConfig = () => {
         fetch('/api/config')
-            .then(res => res.json())
+            .then(res => {
+                if (!res.ok) throw new Error('HTTP ' + res.status);
+                return res.json();
+            })
             .then(data => { 
                 Object.assign(configForm, data); 
                 if (!configForm.online_api.fallbacks) configForm.online_api.fallbacks = []; 
+                configLoaded.value = true;
+                configLoadError.value = '';
             })
-            .catch(() => {});
+            .catch(e => {
+                // 绝不静默：静默会让表单停在假值上，而用户完全看不出区别
+                configLoaded.value = false;
+                configLoadError.value = e.message || '未知错误';
+                window.ElementPlus.ElMessage.error('配置加载失败：' + configLoadError.value + '（保存已被禁用）');
+            });
     };
 
     return {
         configForm,
         topicPreset,
         configSaved,
+        configLoaded,
+        configLoadError,
         onProviderChange,
         onFallbackProviderChange,
         onTopicChange,

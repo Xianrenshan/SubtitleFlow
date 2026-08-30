@@ -52,6 +52,25 @@
 全量：`169 passed` → **`174 passed`**，pytest 退出码 0；契约两处改动同步在
 `docs/product-contracts.md`（状态机 / 停止 / 守门测试清单三处）。
 
+### 第 3 轮（2026-08-30）：P1-10 + P1-38（掩码部分）+ 写入侧严格化
+
+| 条目 | 改法 | 验证 |
+|---|---|---|
+| P1-38 密钥回显 | `GET /api/config` 对 `online_api.api_key` 与各 `fallbacks[i].api_key` 做掩码（只留末 4 位，前缀 `****`）。**`0.0.0.0` 保持不变**（手机/平板要访问） | 3 条测试 + 实机 `curl`：真实配置经服务端返回后主/备密钥均为 `****…`，响应全文不含明文 |
+| 掩码不可回写 | `_restore_masked_keys()`：提交回来的密钥若仍是掩码则还原成真值再合并；备用端点按 `base_url`+`model` 精确匹配还原，**匹配不到就 422**（新端点必须填真密钥，不能让掩码冒充） | 4 条测试覆盖：没动密钥栏→真值不变、填了新密钥→正常覆盖、清空 fallbacks→仍能真清空（守卫没变成"什么都删不掉"）、新端点带掩码→422 |
+| P1-10 加载失败清空密钥 | 前端加 `configLoaded` 闸门：`loadConfig` 不再 `.catch(()=>{})` 吞错，失败时显示原因并**禁用保存按钮**；另外把后端 422 的 `detail` 数组摊成人话显示 | 真实浏览器双向验证：①正常路径点保存 → 落盘配置与原始**逐段零差异**（幂等，`api_key` 仍是真值不是掩码）、`POST /api/config` 200、控制台零告警；②用 initScript 在挂载时掐掉 `/api/config` → 按钮 `disabled=true`、提示"配置未加载成功（Failed to fetch…），为避免覆盖真实配置已禁用保存" |
+| 写入侧假成功 | `ConfigUpdate` 加 `model_config=ConfigDict(extra="forbid")`：拼错的段名返回 422 而不是 200 却什么都没写。顺带 `.dict()` → `.model_dump()` | `{"subtitle": {...}}` → 422 且文件字节未变 |
+
+**刻意没做**：嵌套模型（`FeaturesConfig` / `FontConfig` 等）**没有**开 `extra="forbid"`。
+理由：顶层 forbid 已经挡住历史上真踩过的那类错误（段名写错），而嵌套一开，
+`config.json` 里任何多出来的键都会让设置页保存直接 400/422 ——把"静默失效"换成"页面不可用"，
+在零构建的个人项目里风险不对等。等哪天真出现嵌套键拼错再单独评估。
+
+全量：`174 passed` → **`180 passed`**，pytest 退出码 0。
+真实 `config.json` / `uploads/` / `output/` / `tasks.db` 未被验证过程写入
+（验证走的是 `SUBTITLEFLOW_CONFIG` + 临时 DB/目录，用毕已删；`config.json` 仍为 3050 字节 / 08-29 19:20）。
+唯一副作用见 **36a**：`tasks.db` 被一次 `init_db()` 补上了 `batch_id` 列（预期内的自动迁移）。
+
 ---
 
 ## P0 — 会拿到错成品 / 卡死 / 资源失控
@@ -122,7 +141,7 @@ readme 里还写着"方案 C"。**界面上能选，选了就 silently 变在线
 SQLAlchemy 更新 0 行且**不报错**。进度条不动时不会有任何线索指向这里。
 同类：`database.py:19-23` 迁移 ALTER 包在 `except Exception: pass` 里，真失败了也看不见。
 
-### 10. 设置页在 GET 失败后点保存，会清空 api_key 和备用 API `核对`
+### 10. 设置页在 GET 失败后点保存，会清空 api_key 和备用 API `核对` ✅已修（第 3 轮）
 `useConfig.js:109` `loadConfig` 是 `.catch(() => {})` —— 拉取失败完全静默，表单停在初始硬编码值
 （`useConfig.js:18` `api_key: ''`、`:18` `fallbacks: []`、`:15` `translate_backend:'ollama'`、`:21` `font` 只有 3 个键）。
 保存走 `ConfigManager._deep_merge`（`backend/config.py:43-48`），它按 key 覆写、**对 list 整体替换**，
@@ -164,7 +183,7 @@ UnicodeEncodeError: 'gbk' codec can't encode character '\U0001f680'
 当前 `logs/` 是空目录 ⇒ 现在还没踩到，属于"哪天换启动方式就炸"的雷。
 修法方向：入口处 `sys.stdout.reconfigure(encoding="utf-8", errors="replace")` 一行，比逐个改 print 划算得多。
 
-### 38. `0.0.0.0` 绑定 + 无鉴权 + 配置接口明文回显密钥 `核对`（第 1 轮新发现，提级）
+### 38. `0.0.0.0` 绑定 + 无鉴权 + 配置接口明文回显密钥 `核对` ⚠️部分已修（第 3 轮：掩码回显已做；无鉴权与配置快照未动）
 三条单独看都不致命，叠在一起就是密钥泄漏面：
 - `run.py:5` `uvicorn.run(..., host="0.0.0.0")` ⇒ 监听所有网卡，同网段可直连；
 - 全部 API **无任何鉴权**（`main.py:32-35` 只挂路由与静态目录）；
@@ -314,10 +333,16 @@ GET 出去的配置里对 `api_key` 做掩码回显（只留末 4 位），同�
 根目录 `.DS_Store`（10KB）**已被 git 跟踪**——`.gitignore` 对已跟踪文件无效。`config.json` 确认未跟踪，工作树干净。
 源码与前端 grep `C:\` / `D:\` / `/Users/` 零命中（这条是好消息）。
 
-### 36. 本机 `tasks.db` 缺 `batch_id` 列 `核对`
-`models.py:42` 声明了、`database.py:18` 有迁移语句，但当前 `tasks.db` 的 19 列里没有它
-（DB 文件 09:02 早于 `database.py` 10:31 ⇒ 加列之后没重启过后端）。**下次启动 `init_db` 会自动补上**，属于运维状态不是代码 bug。
-但暴露了一个真问题：这类漂移**测试永远发现不了**，因为 `conftest.py:17-18` 每个用例都建临时库。
+### 36. 本机 `tasks.db` 缺 `batch_id` 列 `核对` ✅已自愈（第 3 轮验证期间）
+`models.py:42` 声明了、`database.py:18` 有迁移语句，但排查时当前 `tasks.db` 的 19 列里没有它
+（DB 文件 09:02 早于 `database.py` 10:31 ⇒ 加列之后没重启过后端）。属于运维状态不是代码 bug。
+**2026-08-30 第 3 轮验证期间该列已被补上（19 → 20 列）**：某次验证进程调用了 `init_db()`，
+执行了那条 ALTER。已核对数据未受影响：15 条任务仍全部 `success`、crops 13 条、`PRAGMA integrity_check` = ok。
+
+**36a. 衍生风险（未修）**：任何进程只要 import 了 `backend.database` 而**没有**先设 `SUBTITLEFLOW_DATABASE_URL`，
+默认就指向 `./tasks.db`；再调一次 `init_db()` 就会**静默迁移开发库**。
+验证脚本靠"设环境变量在前、import 在后"的顺序来自保，这个顺序一旦写反就无声失效（aiosqlite 不会报错）。
+建议方向：给 `init_db()` 加一个"仅测试显式调用"的守卫，或在打印里回显实际使用的 DB 路径，让人看得见。
 
 ---
 
@@ -345,10 +370,9 @@ GET 出去的配置里对 `api_key` 做掩码回显（只留末 4 位），同�
 1. ~~**P0-1 心跳泄漏**~~ ✅ 第 1 轮（连带 P1-9 线索与 P2-20 前半）。
 2. ~~**P1-37 stdout 重定向即崩**~~ ✅ 第 2 轮。
 3. ~~**P0-2 取消复活**~~ ✅ 第 2 轮（契约先行；连带 P2-16 的"停止被显示成失败"与两处误导返回值）。
-4. **第 3 轮候选：配置读写收口一批** —— P1-10（GET 失败后保存会清空密钥）+ P1-38 的密钥掩码
-   + `ConfigUpdate` 缺 `extra="forbid"`（拼错段名返回 200 却什么都没写）。
-   三者都在 `useConfig.js` ↔ `api/config.py` ↔ `ConfigManager._deep_merge` 这一条线上，一起改最省。
-   注意掩码与"不覆写"必须同轮落地：只掩码不回写保护，等于把 P1-10 换个方式触发。
+4. ~~**配置读写收口一批**：P1-10 + P1-38 密钥掩码 + `ConfigUpdate` 缺 `extra="forbid"`~~ ✅ 第 3 轮已完成
+   （三者同在 `useConfig.js` ↔ `api/config.py` ↔ `ConfigManager._deep_merge` 一条线上；掩码与"不覆写"必须同轮落地）。
+   该线**剩余未做**：无鉴权、`tasks.task_config` 里存了整份含密钥的配置快照（见 P1-38）。
 5. **需要你先决策，别当纯 bug 改**：P1-7 / P1-8（`translate_backend` 被硬覆写、`ollama` 整段零消费者、
    `local_translation` 不可达）。两条路：**(a) 整段删掉**（连同 `ollama_utils.py`、`translate_local.py`、
    设置页两个不可用选项、readme 的方案 B/C）；**(b) 真把本地后端接回来**（要重新设计分支与配置校验）。
