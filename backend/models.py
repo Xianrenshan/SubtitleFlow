@@ -9,6 +9,7 @@ Base = declarative_base()
 
 
 class TaskStatus(str, Enum):
+    UPLOADING = "uploading"
     PENDING = "pending"
     PROCESSING = "processing"
     SUCCESS = "success"
@@ -38,6 +39,7 @@ class TaskDB(Base):
     step_started_at = Column(DateTime, nullable=True)
     original_filename = Column(String, nullable=True)
     file_size = Column(Integer, nullable=True)  # 🆕 文件大小（字节）
+    batch_id = Column(String, nullable=True)  # 🆕 批次标识：同一次提交的任务共享，供刷新后还原完整批次
 
 
 class TaskResponse(BaseModel):

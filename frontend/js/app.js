@@ -246,7 +246,7 @@ const app = window.Vue.createApp({
 
             // ========== 自动检测并恢复运行中的任务 ==========
             try {
-                const activeRes = await fetch('/api/tasks?status=pending,processing&page=1&page_size=100');
+                const activeRes = await fetch('/api/tasks?status=uploading,pending,processing&page=1&page_size=100');
                 if (activeRes.ok) {
                     const data = await activeRes.json();
                     if (data.tasks && data.tasks.length > 0) {

@@ -36,10 +36,11 @@ async def _stop_task(task) -> None:
 async def list_tasks(
     status: Optional[str] = Query(None),
     search: Optional[str] = Query(None), # 🆕 新增搜索参数
+    batch_id: Optional[str] = Query(None), # 🆕 按批次过滤，用于刷新后还原完整批次
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=1000) # 🆕 放宽最大限制
 ):
-    tasks, total = await get_all_tasks(status=status, page=page, page_size=page_size, search=search)
+    tasks, total = await get_all_tasks(status=status, page=page, page_size=page_size, search=search, batch_id=batch_id)
     return {
         "total": total,
         "page": page,
@@ -59,6 +60,7 @@ async def list_tasks(
                 "output_meta": t.output_meta,
                 "original_filename": t.original_filename,
                 "file_size": t.file_size,
+                "batch_id": t.batch_id,
             }
             for t in tasks
         ]

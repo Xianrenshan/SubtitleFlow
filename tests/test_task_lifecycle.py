@@ -16,7 +16,10 @@ import pytest
 
 from backend import cancellation
 from backend.cancellation import PipelineCancelled
-from backend.database import cancel_task, create_task, get_task, init_db, update_task
+from backend.database import (
+    cancel_task, create_task, get_task, init_db, update_task,
+    register_batch_tasks, get_oldest_pending,
+)
 from backend.pipeline import runner, translate_online
 
 
@@ -200,5 +203,64 @@ def test_start_pipeline_keeps_cancelled_status(monkeypatch):
         task_row = await get_task(tid)
         assert task_row.status == "cancelled", "取消不得被覆盖成 failed"
         assert task_row.current_step == "已取消"
+
+    asyncio.run(scenario())
+
+
+# ========== 提交即定序（批量队列） ==========
+def test_register_batch_creates_uploading_with_batch_id():
+    async def scenario():
+        batch = uuid.uuid4().hex
+        ids = await register_batch_tasks(batch, [
+            {"task_id": new_id(), "filename": "a.mp4"},
+            {"task_id": new_id(), "filename": "b.mp4"},
+        ])
+        for tid in ids:
+            row = await get_task(tid)
+            assert row.status == "uploading", "登记的任务应为上传中"
+            assert row.batch_id == batch, "同批任务应共享 batch_id"
+
+    asyncio.run(scenario())
+
+
+def test_uploading_tasks_are_not_consumed():
+    async def scenario():
+        batch = uuid.uuid4().hex
+        await register_batch_tasks(batch, [{"task_id": new_id(), "filename": "a.mp4"}])
+        assert await get_oldest_pending() is None, "uploading 任务不得被消费者取走"
+
+    asyncio.run(scenario())
+
+
+def test_consumer_picks_tasks_in_submission_order():
+    async def scenario():
+        batch = uuid.uuid4().hex
+        ids = await register_batch_tasks(batch, [
+            {"task_id": new_id(), "filename": "a.mp4"},
+            {"task_id": new_id(), "filename": "b.mp4"},
+            {"task_id": new_id(), "filename": "c.mp4"},
+        ])
+        # 模拟全部上传完成 → 翻转 pending
+        for tid in ids:
+            await update_task(tid, status="pending")
+
+        picked = []
+        for _ in range(3):
+            t = await get_oldest_pending()
+            assert t is not None
+            picked.append(t.task_id)
+            await update_task(t.task_id, status="processing")
+
+        assert picked == ids, "消费者必须按提交（选择）顺序取任务，而非上传完成顺序"
+
+    asyncio.run(scenario())
+
+
+def test_cancel_uploading_task():
+    async def scenario():
+        batch = uuid.uuid4().hex
+        ids = await register_batch_tasks(batch, [{"task_id": new_id(), "filename": "a.mp4"}])
+        assert await cancel_task(ids[0]) is True, "uploading 任务应可被停止"
+        assert (await get_task(ids[0])).status == "cancelled"
 
     asyncio.run(scenario())

@@ -2,7 +2,7 @@ import contextlib
 import os
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sessionmaker
 from sqlalchemy import select, update, delete, func, text
-from backend.models import Base, TaskDB, CropRecord
+from backend.models import Base, TaskDB, CropRecord, TaskStatus
 from backend.config import backend_config
 
 DATABASE_URL = os.getenv("SUBTITLEFLOW_DATABASE_URL", "sqlite+aiosqlite:///./tasks.db")
@@ -12,23 +12,56 @@ AsyncSessionLocal = async_sessionmaker(engine, expire_on_commit=False)
 async def init_db():
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
-
-    # 迁移：为已有数据库添加 file_size 列
-    try:
-        await conn.execute(text("ALTER TABLE tasks ADD COLUMN file_size INTEGER"))
-    except Exception:
-        pass # 列已存在，忽略
+        # 迁移：为已有数据库补列（新库由 create_all 建好，ALTER 会失败并被忽略）
+        for col_sql in (
+            "ALTER TABLE tasks ADD COLUMN file_size INTEGER",
+            "ALTER TABLE tasks ADD COLUMN batch_id VARCHAR",
+        ):
+            try:
+                await conn.execute(text(col_sql))
+            except Exception:
+                pass  # 列已存在，忽略
 
 async def get_task(task_id: str) -> TaskDB | None:
     async with AsyncSessionLocal() as session:
         result = await session.execute(select(TaskDB).where(TaskDB.task_id == task_id))
         return result.scalar_one_or_none()
 
-async def create_task(task_id: str, input_path: str, original_filename: str = None, file_size: int = None) -> None:
+async def create_task(task_id: str, input_path: str, original_filename: str = None, file_size: int = None,
+                      status: str = "pending", batch_id: str = None, created_at=None) -> None:
     async with AsyncSessionLocal() as session:
-        task = TaskDB(task_id=task_id, input_video_path=input_path, original_filename=original_filename, file_size=file_size)
+        task = TaskDB(task_id=task_id, input_video_path=input_path, original_filename=original_filename,
+                      file_size=file_size, status=status, batch_id=batch_id)
+        if created_at is not None:
+            task.created_at = created_at
         session.add(task)
         await session.commit()
+
+async def register_batch_tasks(batch_id: str, items: list[dict]) -> list[str]:
+    """提交即定序：按选择顺序建 `uploading` 记录，`created_at` 严格递增。
+
+    消费者按 `created_at` 升序取 `pending`，因此这里的顺序就是将来的执行顺序。
+    items 每项形如 {"task_id":..., "filename":..., "file_size":...}。
+    """
+    from datetime import datetime, timedelta
+    base = datetime.utcnow()
+    created_ids = []
+    async with AsyncSessionLocal() as session:
+        for i, item in enumerate(items):
+            task = TaskDB(
+                task_id=item["task_id"],
+                original_filename=item.get("filename"),
+                file_size=item.get("file_size"),
+                status=TaskStatus.UPLOADING.value,
+                batch_id=batch_id,
+                current_step="上传中",
+                # 毫秒级递增，保证同批内 created_at 严格有序（显示精度不受影响）
+                created_at=base + timedelta(microseconds=i * 1000),
+            )
+            session.add(task)
+            created_ids.append(task.task_id)
+        await session.commit()
+    return created_ids
 
 async def update_task(task_id: str, expected_step: str = None, **kwargs) -> None:
     async with AsyncSessionLocal() as session:
@@ -55,14 +88,14 @@ async def cancel_task(task_id: str) -> bool:
     async with AsyncSessionLocal() as session:
         result = await session.execute(
             update(TaskDB)
-            .where(TaskDB.task_id == task_id, TaskDB.status.in_(["pending", "processing"]))
+            .where(TaskDB.task_id == task_id, TaskDB.status.in_(["uploading", "pending", "processing"]))
             .values(status="cancelled", current_step="已取消")
         )
         await session.commit()
         return result.rowcount > 0
 
 
-async def get_all_tasks(status: str = None, page: int = 1, page_size: int = 20, search: str = None):
+async def get_all_tasks(status: str = None, page: int = 1, page_size: int = 20, search: str = None, batch_id: str = None):
     async with AsyncSessionLocal() as session:
         stmt = select(TaskDB).order_by(TaskDB.created_at.desc())
         
@@ -73,6 +106,9 @@ async def get_all_tasks(status: str = None, page: int = 1, page_size: int = 20, 
                 
         if search:
             stmt = stmt.where(TaskDB.original_filename.like(f"%{search}%"))
+
+        if batch_id:
+            stmt = stmt.where(TaskDB.batch_id == batch_id)
             
         count_stmt = select(func.count()).select_from(TaskDB)
         if stmt.whereclause is not None:

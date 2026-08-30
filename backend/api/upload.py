@@ -9,7 +9,7 @@ from pydantic import BaseModel
 import pysubs2
 
 from backend.config import backend_config, PROJECT_ROOT
-from backend.database import create_task, get_task
+from backend.database import create_task, get_task, register_batch_tasks, update_task
 # 不再导入 start_pipeline
 
 router = APIRouter()
@@ -86,17 +86,59 @@ def _save_and_validate_subtitle(task_id: str, original_filename: str, subtitle_f
         return False
 
 # =============================================================================
+# 提交即建记录：点「开始处理」时按选择顺序登记整批任务（uploading），定序用
+# =============================================================================
+class RegisterBatchItem(BaseModel):
+    filename: str
+    file_size: int = 0
+
+
+class RegisterBatchRequest(BaseModel):
+    items: list[RegisterBatchItem]
+
+
+@router.post("/upload/register-batch")
+async def register_batch(req: RegisterBatchRequest):
+    if not req.items:
+        raise HTTPException(400, "批次为空")
+    for it in req.items:
+        ext = Path(it.filename).suffix.lower()
+        if ext not in ALLOWED_EXTENSIONS:
+            raise HTTPException(400, f"不支持的视频格式: {ext}，支持: {', '.join(ALLOWED_EXTENSIONS)}")
+
+    batch_id = str(uuid.uuid4())
+    items = [
+        {"task_id": str(uuid.uuid4()), "filename": it.filename, "file_size": it.file_size}
+        for it in req.items
+    ]
+    await register_batch_tasks(batch_id, items)
+    return {
+        "batch_id": batch_id,
+        "tasks": [{"task_id": t["task_id"], "filename": t["filename"]} for t in items],
+    }
+
+
+# =============================================================================
 # 简单上传（保留兼容）
 # =============================================================================
 @router.post("/upload")
-async def upload_video(file: UploadFile = File(...), subtitle: UploadFile = File(None)):
+async def upload_video(file: UploadFile = File(...), subtitle: UploadFile = File(None),
+                       task_id: str = Query(None)):
     filename = file.filename or "unknown_video"
     ext = Path(filename).suffix.lower()
 
     if not ext or ext not in ALLOWED_EXTENSIONS:
         raise HTTPException(400, f"不支持的视频格式: {ext}，支持: {', '.join(ALLOWED_EXTENSIONS)}")
 
-    task_id = str(uuid.uuid4())
+    # 若前端已登记该任务（提交即建记录），复用它；否则兼容旧行为新建
+    existing = None
+    if task_id:
+        existing = await get_task(task_id)
+        if not existing:
+            raise HTTPException(404, "任务不存在，无法关联上传")
+    else:
+        task_id = str(uuid.uuid4())
+
     upload_dir = backend_config.UPLOAD_DIR
     upload_dir.mkdir(parents=True, exist_ok=True)
 
@@ -106,15 +148,16 @@ async def upload_video(file: UploadFile = File(...), subtitle: UploadFile = File
         shutil.copyfileobj(file.file, buffer)
 
     file_size = video_path.stat().st_size
-    await create_task(task_id, str(video_path), original_filename=file.filename, file_size=file_size)
+    if existing:
+        # 翻转：uploading → pending，回填文件信息
+        await update_task(task_id, input_video_path=str(video_path), file_size=file_size,
+                          status="pending", current_step="排队等待处理")
+    else:
+        await create_task(task_id, str(video_path), original_filename=file.filename, file_size=file_size)
 
     # 🆕 如果携带了字幕，先落盘校验（保留逻辑）
     if subtitle:
         _save_and_validate_subtitle(task_id, file.filename, subtitle)
-
-    # ❌ 删除原有的立即启动流水线代码
-    # import asyncio
-    # asyncio.create_task(start_pipeline(task_id, video_path))
 
     return {"task_id": task_id}
 
@@ -125,6 +168,7 @@ class UploadInitRequest(BaseModel):
     filename: str
     file_size: int
     total_chunks: int
+    task_id: str | None = None  # 已登记的记录；提供则 complete 时复用并翻转为 pending
 
 @router.post("/upload/init")
 async def init_upload(req: UploadInitRequest):
@@ -143,7 +187,7 @@ async def init_upload(req: UploadInitRequest):
         "total_chunks": req.total_chunks,
         "ext": ext,
         "status": "uploading",
-        "task_id": None,
+        "task_id": req.task_id,
         "created_at": __import__("datetime").datetime.utcnow().isoformat(),
     }
     _write_meta(upload_id, meta)
@@ -198,7 +242,9 @@ async def complete_upload(upload_id: str = Query(...), has_subtitle: bool = Quer
         raise HTTPException(400, f"尚有分片未上传: {sorted(missing)} ({len(actual)}/{total})")
 
     session_dir = _get_session_dir(upload_id)
-    task_id = upload_id
+    # 若提交时已登记该任务，则复用并翻转状态；否则兼容旧行为，用 upload_id 作任务号
+    registered_task_id = meta.get("task_id")
+    task_id = registered_task_id or upload_id
     ext = meta["ext"]
     video_path = backend_config.UPLOAD_DIR / f"{task_id}{ext}"
 
@@ -215,7 +261,12 @@ async def complete_upload(upload_id: str = Query(...), has_subtitle: bool = Quer
     meta["task_id"] = task_id
 
     file_size = video_path.stat().st_size
-    await create_task(task_id, str(video_path), original_filename=meta["filename"], file_size=file_size)
+    if registered_task_id:
+        # 翻转：uploading → pending，回填文件信息
+        await update_task(task_id, input_video_path=str(video_path), file_size=file_size,
+                          status="pending", current_step="排队等待处理")
+    else:
+        await create_task(task_id, str(video_path), original_filename=meta["filename"], file_size=file_size)
 
     # 如果有字幕，保存（保留逻辑）
     # 注意：在分片场景下，字幕需要单独上传，此处不处理

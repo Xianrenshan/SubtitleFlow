@@ -10,20 +10,32 @@
 ### 状态机
 
 ```
-                 （排队等消费者）
-上传成功 ──► pending ──► processing ──► success
-   │                        │  │
-   │                        │  └──────► failed
-   │                        └─────────► cancelled（新增）
-   └─（排队中被删除：记录直接消失，无状态痕迹）
+（提交批次，按选择顺序建记录）
+        │
+        ▼
+   uploading ──────► pending ──────► processing ──────► success
+   （上传中）         （排队等消费者）     （处理中）
+        │                │                 │   │
+        │                │                 │   └──────► failed
+        └────────────────┴─────────────────┴──────────► cancelled
+                （可停止的三个状态：uploading / pending / processing）
+   └─（上传中被删除/放弃整批：记录直接消失，无状态痕迹）
 ```
 
-只有 5 个状态：`pending` / `processing` / `success` / `failed` / `cancelled`。
-消费者串行处理：同一时间最多一个任务在 `processing`（`backend/tasks.py` consumer_loop）。
+共 6 个状态：`uploading` / `pending` / `processing` / `success` / `failed` / `cancelled`。
+
+- **提交即定序**：点「开始处理」时，按文件**选择顺序**逐个建立 `uploading` 记录；
+  `created_at` 即提交时刻，因此队列顺序天然等于选择顺序（见「批量提交与角标」）。
+- 文件上传完成后，该记录由 `uploading` 翻转为 `pending` 入队。
+- 消费者**只取 `pending`**（`backend/tasks.py` consumer_loop + `database.get_oldest_pending`），
+  因此 `uploading` 记录不会被提前执行；同一时间最多一个任务在 `processing`（串行）。
+- `cancelled` 可作用于 `uploading` / `pending` / `processing`；
+  终态（`success` / `failed` / `cancelled`）不可再被取消。
 
 ### 停止（POST /api/tasks/{task_id}/cancel）
 
 - **pending**：立即变为 `cancelled`，不再被消费者取走。
+- **uploading**：置为 `cancelled`；尚未传完的文件无需再处理，记录保留可删除。
 - **processing**：在**最近的检查点**停下。检查点位置：
   1. 每个流水线步骤开始之前（runner）；
   2. 翻译循环每一批开始之前（`batch_translate_online` / 本地后端同理）；
@@ -65,6 +77,51 @@
   进度轮询的"全部完成"判断必须包含它，否则轮询永不停止。
 - `pending` / `processing` 的任务卡片提供"停止"按钮。
 - `cancelled` 的任务提供"重新制作"按钮（与 `success`/`failed` 相同）。
+- 停止入口必须在**处理中心内可达**，不依赖用户自己去历史页找：排队中（`pending`）的卡片、
+  以及批次详情弹窗里对应的那一行，都要有「停止」。
+
+---
+
+## 批量提交与角标 `[n/N]`
+
+一次「开始处理」选中的 N 个文件构成一个**批次**。角标是批次的进度读数，不是"当前列表里有几个任务"。
+
+### 角标语义（处理中心右上角）
+
+- `N` = 本次批次的任务总数，**在批次生命周期内恒定**：任务跑完、页面刷新、切换标签页都不许让 N 缩水或跳变。
+- `n` = 当前 `processing` 的那个任务**在批次内的序号**（按下面的执行顺序数）：
+  - 整批还在排队 → `[1/N]`；
+  - 正在跑批次里第 k 个 → `[k/N]`；
+  - 整批都进入终态（`success` / `failed` / `cancelled`）→ `[N/N]`。
+- 因此 `[N/N]` 只有"整批跑完"这一种含义。**不允许出现**：
+  - 正在跑批次第一个却显示 `[2/2]`（读数与执行进度不符）；
+  - 批次跑完一个成员后显示 `[1/1]`（N 缩水，看起来像"整批已完成"）。
+- 单文件提交走同一套规则，恒为 `[1/1]`。
+
+### 执行顺序
+
+- 消费者取任务的顺序 = **用户选择文件的顺序**，先选的先进队、先跑。
+- 顺序由「提交」决定，不由「上传完成」决定：同批次里小文件不得因为传得快而插到大文件前面。
+- 停止、重新制作等改变队列的操作，不得改变其余任务在批次内的序号。
+
+### 刷新与恢复
+
+- 刷新后必须还原**完整批次**（含已结束的成员），而不是只还原 `pending` + `processing`；
+  否则 N 会随任务完成而缩水，角标语义随之失效。
+- 还原后角标读到的 `[n/N]` 必须与刷新前一致，序号也不得跳变。
+
+### 实现落点（本节契约的落地方式）
+
+- **提交即定序**：点「开始处理」时，前端调 `POST /api/upload/register-batch` 按选择顺序
+  登记整批 `uploading` 记录（共享一个 `batch_id`，`created_at` 严格递增）。
+  文件上传完成后翻转为 `pending`。消费者按 `created_at` 升序取 `pending`，
+  因此执行顺序 = 选择顺序。
+- **批次还原**：任务带 `batch_id`；刷新后按 `batch_id` 拉回整批成员（含已结束），
+  保证角标 `N` 恒定、`[n/N]` 刷新前后一致。
+- **停止入口**：`uploading` / `pending` / `processing` 均可在处理中心（主卡片 + 批次弹窗）
+  与历史页停止。
+- 守门测试：`tests/test_task_lifecycle.py`「提交即定序（批量队列）」一组
+  （登记为 `uploading` 且带 `batch_id`、`uploading` 不被消费、按提交顺序取任务、可取消）。
 
 ---
 

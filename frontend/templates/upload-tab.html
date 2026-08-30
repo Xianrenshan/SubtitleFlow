@@ -48,14 +48,14 @@
   <div v-if="task" :class="['glass-card', task.status === 'success' ? 'success-card' : '', task.status === 'failed' ? 'error-card' : '']">
     <!-- 圆环区域，增加右上角批次标签 -->
     <div style="position: relative; display: inline-block; margin: 0 auto; width: 100%; text-align: center;">
-      <div class="step-timeline" v-if="task.status === 'processing' || task.status === 'pending'">
+      <div class="step-timeline" v-if="task.status === 'processing' || task.status === 'pending' || task.status === 'uploading'">
         <div v-for="(step, idx) in steps" :key="idx" :class="['step-item', { active: step.active, completed: step.completed }]">
           <div class="step-circle">{{ step.completed ? '✓' : idx + 1 }}</div>
           <div class="step-label">{{ step.label }}</div>
           <div class="step-line"></div>
         </div>
       </div>
-      <div v-if="task.status === 'processing' || task.status === 'pending'" class="dashboard">
+      <div v-if="task.status === 'processing' || task.status === 'pending' || task.status === 'uploading'" class="dashboard">
         <div class="progress-ring" style="position: relative;">
           <el-progress type="circle" :percentage="Math.round(task.step_progress || 0)" :stroke-width="12" :width="180" color="url(#gradient)">
             <template #default>
@@ -89,8 +89,8 @@
             <div class="value">{{ etaSec != null && etaSec > 0 ? formatTime(etaSec) : '--:--' }}</div>
           </div>
         </div>
-        <div v-if="task.status === 'processing'" style="text-align: center; margin-top: 16px;">
-          <el-popconfirm title="确定停止当前任务？已产出的中间文件会保留，之后可重新制作" @confirm="stopTask(task.task_id)">
+        <div v-if="task.status === 'processing' || task.status === 'pending' || task.status === 'uploading'" style="text-align: center; margin-top: 16px;">
+          <el-popconfirm title="确定停止当前任务？已产出的中间文件会保留，之后可重新制作" @confirm="stopBatchTask(task.task_id)">
             <template #reference> <el-button type="danger" plain>⏹ 停止任务</el-button> </template>
           </el-popconfirm>
         </div>
@@ -154,9 +154,14 @@
     <div v-else>
       <div v-for="(t, idx) in batchTasks" :key="t.task_id" style="display: flex; align-items: center; justify-content: space-between; padding: 8px 0; border-bottom: 1px solid var(--border);">
         <span style="font-weight: 500;">{{ idx+1 }}. {{ t.filename }}</span>
-        <el-tag :type="t.status === 'success' ? 'success' : t.status === 'failed' ? 'danger' : t.status === 'processing' ? 'warning' : 'info'" size="small">
-          {{ t.status === 'pending' ? '等待中' : t.status === 'processing' ? '处理中' : t.status === 'success' ? '已完成' : t.status === 'cancelled' ? '已取消' : '已终止' }}
-        </el-tag>
+        <div style="display: flex; align-items: center; gap: 8px;">
+          <el-tag :type="t.status === 'success' ? 'success' : t.status === 'failed' ? 'danger' : (t.status === 'processing' || t.status === 'uploading') ? 'warning' : 'info'" size="small">
+            {{ t.status === 'pending' ? '等待中' : t.status === 'processing' ? '处理中' : t.status === 'uploading' ? '上传中' : t.status === 'success' ? '已完成' : t.status === 'cancelled' ? '已取消' : '已终止' }}
+          </el-tag>
+          <el-popconfirm v-if="t.status === 'uploading' || t.status === 'pending' || t.status === 'processing'" title="确定停止该任务？" @confirm="stopBatchTask(t.task_id)">
+            <template #reference><el-button size="small" type="danger" plain>停止</el-button></template>
+          </el-popconfirm>
+        </div>
       </div>
     </div>
     <template #footer>

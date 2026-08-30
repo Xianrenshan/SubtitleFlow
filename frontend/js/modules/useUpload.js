@@ -83,20 +83,21 @@ export function useUpload(task) {
     };
 
     // ========== 单个文件上传（简单模式） ==========
-    const simpleUpload = async (file) => {
+    const simpleUpload = async (file, taskId) => {
         const formData = new FormData();
         formData.append('file', file);
         if (subtitleFile.value) {
             formData.append('subtitle', subtitleFile.value);
         }
-        const res = await fetch('/api/upload', { method: 'POST', body: formData });
+        const url = taskId ? '/api/upload?task_id=' + encodeURIComponent(taskId) : '/api/upload';
+        const res = await fetch(url, { method: 'POST', body: formData });
         const data = await res.json();
         if (!res.ok) throw new Error(data.detail || '上传失败');
         return data.task_id;
     };
 
     // ========== 单个文件上传（分片模式） ==========
-    const chunkedUpload = async (file, batchIndex) => {
+    const chunkedUpload = async (file, taskId) => {
         const totalChunks = Math.ceil(file.size / CHUNK_SIZE);
         let uploadId = null;
         let startChunk = 0;
@@ -124,7 +125,7 @@ export function useUpload(task) {
             const initRes = await fetch('/api/upload/init', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ filename: file.name, file_size: file.size, total_chunks: totalChunks })
+                body: JSON.stringify({ filename: file.name, file_size: file.size, total_chunks: totalChunks, task_id: taskId })
             });
             const initData = await initRes.json();
             if (!initRes.ok) throw new Error(initData.detail || '初始化上传失败');
@@ -133,7 +134,7 @@ export function useUpload(task) {
         }
 
         // 在 batchTasks 中记录该文件的累计分片信息
-        const taskEntry = batchTasks.value.find(t => t.filename === file.name && t.status === 'uploading');
+        const taskEntry = batchTasks.value.find(t => t.task_id === taskId);
         if (taskEntry) {
             taskEntry.totalChunks = totalChunks;
             taskEntry.uploadedChunks = startChunk;
@@ -198,33 +199,16 @@ export function useUpload(task) {
     };
 
     // ========== 单个文件上传入口 ==========
-    const uploadSingleFile = async (file, index) => {
-        // 先加入 batchTasks，状态为 uploading
-        const taskEntry = {
-            filename: file.name,
-            status: 'uploading',
-            progress: 0,
-            totalChunks: 0,
-            uploadedChunks: 0,
-            task_id: null
-        };
-        batchTasks.value.push(taskEntry);
-
+    // taskId 为「提交即建记录」时登记的记录号，上传完成后翻转为 pending
+    const uploadSingleFile = async (file, taskId) => {
         try {
-            let taskId;
             if (file.size >= CHUNK_THRESHOLD) {
-                taskId = await chunkedUpload(file, index);
+                await chunkedUpload(file, taskId);
             } else {
-                taskId = await simpleUpload(file);
-                // 简单上传完成后，更新 batchTasks
-                const entry = batchTasks.value.find(t => t.filename === file.name && t.status === 'uploading');
-                if (entry) {
-                    entry.task_id = taskId;
-                    entry.status = 'pending';
-                }
+                await simpleUpload(file, taskId);
             }
 
-            // 更新状态为 pending（等待处理）
+            // 上传完成 → 该条目进入排队（后端已同步置为 pending）
             const entry = batchTasks.value.find(t => t.task_id === taskId);
             if (entry) {
                 entry.status = 'pending';
@@ -237,7 +221,7 @@ export function useUpload(task) {
             return taskId;
         } catch (e) {
             // 上传失败，标记为 failed
-            const entry = batchTasks.value.find(t => t.filename === file.name && t.status === 'uploading');
+            const entry = batchTasks.value.find(t => t.task_id === taskId);
             if (entry) {
                 entry.status = 'failed';
                 entry.error = e.message;
@@ -264,8 +248,29 @@ export function useUpload(task) {
 
         try {
             const files = selectedFiles.value;
-            const total = files.length;
-            let completed = 0;
+
+            // 提交即定序：按选择顺序登记整批任务，拿到与文件一一对应的 task_id（uploading）
+            const regRes = await fetch('/api/upload/register-batch', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ items: files.map(f => ({ filename: f.name, file_size: f.size })) })
+            });
+            const regData = await regRes.json();
+            if (!regRes.ok) throw new Error(regData.detail || '登记批次失败');
+
+            // 新批次：重置批次列表，保证角标 N 只反映本次提交
+            batchTasks.value = [];
+            const taskIds = regData.tasks.map(t => t.task_id); // 与 files 同序
+            for (let i = 0; i < files.length; i++) {
+                batchTasks.value.push({
+                    task_id: taskIds[i],
+                    filename: files[i].name,
+                    status: 'uploading',
+                    progress: 0,
+                    totalChunks: 0,
+                    uploadedChunks: 0
+                });
+            }
 
             // 并发控制：每次最多 MAX_CONCURRENT_UPLOADS 个
             const chunks = [];
@@ -273,10 +278,11 @@ export function useUpload(task) {
                 chunks.push(files.slice(i, i + MAX_CONCURRENT_UPLOADS));
             }
 
+            let completed = 0;
             for (const chunk of chunks) {
                 const promises = chunk.map((file, idx) => {
                     const globalIdx = completed + idx;
-                    return uploadSingleFile(file, globalIdx);
+                    return uploadSingleFile(file, taskIds[globalIdx]);
                 });
                 await Promise.all(promises);
                 completed += chunk.length;
@@ -322,7 +328,7 @@ export function useUpload(task) {
     };
 
     const pollAllTasks = async () => {
-        const tasks = batchTasks.value.filter(t => t.task_id && (t.status === 'pending' || t.status === 'processing'));
+        const tasks = batchTasks.value.filter(t => t.task_id && ['uploading', 'pending', 'processing'].includes(t.status));
         if (tasks.length === 0) {
             // 如果没有 pending/processing 任务，检查是否全部完成
             const allDone = batchTasks.value.every(t => ['success', 'failed', 'cancelled'].includes(t.status));
@@ -368,8 +374,8 @@ export function useUpload(task) {
         // 找到第一个 processing 的任务
         let current = batchTasks.value.find(t => t.status === 'processing');
         if (!current) {
-            // 如果没有 processing，找第一个 pending
-            current = batchTasks.value.find(t => t.status === 'pending');
+            // 如果没有 processing，找第一个 pending / uploading
+            current = batchTasks.value.find(t => t.status === 'pending' || t.status === 'uploading');
         }
         if (!current) {
             // 如果全部完成，找最后一个完成的任务
@@ -397,13 +403,32 @@ export function useUpload(task) {
     const restoreTasksAndPoll = async (tasks) => {
         if (!tasks || tasks.length === 0) return;
 
+        // 刷新恢复必须还原"完整批次"（含已结束成员），否则角标 N 会随任务完成而缩水。
+        // 先收集活跃任务所属的 batch_id，再按批次拉回全部成员。
+        let full = [];
+        const batchIds = [...new Set(tasks.map(t => t.batch_id).filter(Boolean))];
+        if (batchIds.length > 0) {
+            for (const bid of batchIds) {
+                try {
+                    const res = await fetch('/api/tasks?batch_id=' + encodeURIComponent(bid) + '&page_size=1000');
+                    if (res.ok) {
+                        const data = await res.json();
+                        full = full.concat(data.tasks || []);
+                    }
+                } catch (e) { /* 单批拉取失败不影响其余批次 */ }
+            }
+        } else {
+            full = tasks; // 旧记录无 batch_id，退化为只还原传入的活跃任务
+        }
+
         // API 按 created_at 倒序返回；恢复成升序才能与队列处理顺序一致，
         // 否则刷新后 badge [n/N] 的序号会跳变
-        tasks = tasks.slice().sort((a, b) =>
+        full = full.slice().sort((a, b) =>
             (a.created_at || '').localeCompare(b.created_at || ''));
 
-        const existingIds = new Set(batchTasks.value.map(t => t.task_id).filter(id => id));
-        for (const t of tasks) {
+        const existingIds = new Set();
+        batchTasks.value = [];
+        for (const t of full) {
             if (t.task_id && !existingIds.has(t.task_id)) {
                 batchTasks.value.push({
                     task_id: t.task_id,
@@ -411,7 +436,8 @@ export function useUpload(task) {
                     status: t.status || 'pending',
                     progress: t.progress || 0,
                     current_step: t.current_step || '',
-                    error_message: t.error_message || null
+                    error_message: t.error_message || null,
+                    batch_id: t.batch_id || null
                 });
                 existingIds.add(t.task_id);
             }
@@ -452,6 +478,24 @@ export function useUpload(task) {
         }
     };
 
+    // ========== 停止批次内单个任务（主页卡片 / 批次弹窗共用） ==========
+    const stopBatchTask = async (taskId) => {
+        try {
+            const res = await fetch('/api/tasks/' + taskId + '/cancel', { method: 'POST' });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.detail || '停止失败');
+            const entry = batchTasks.value.find(t => t.task_id === taskId);
+            if (entry) {
+                entry.status = 'cancelled';
+                entry.current_step = '已取消';
+            }
+            updateCurrentTask();
+            window.ElementPlus.ElMessage.success('已停止该任务');
+        } catch (e) {
+            window.ElementPlus.ElMessage.error('停止失败: ' + e.message);
+        }
+    };
+
     return {
         // 状态
         fileList,
@@ -477,6 +521,7 @@ export function useUpload(task) {
         handleBeforeUnload,
         restoreTasksAndPoll,
         startPollingAll,
-        clearPolling
+        clearPolling,
+        stopBatchTask
     };
 }
