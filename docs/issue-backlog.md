@@ -95,6 +95,46 @@
 **顺带确认的一件事**：本轮又一个验证脚本因为没先 `import backend.main` 就在 step3 的
 `⚠️` print 上抛了 `UnicodeEncodeError` —— 反向印证了 P1-37 的判断不是理论推演。
 
+### 第 5 轮（2026-08-30）：小事实错误与死代码一批（用户拍板：不按优先级，只修"百分百错的"）
+
+| 条目 | 改法 | 验证 |
+|---|---|---|
+| P3-35 `.DS_Store` | `git rm --cached`（`.gitignore` 本就有它，只是对已跟踪文件无效） | `git status` 确认移出跟踪，本地文件保留 |
+| P3-34 文档漂移（除 check_api.py 与"配置写入"契约节外全部） | AGENTS.md：状态 5→6（补 `uploading`）、跳步判据行号 `:39`→`:53-54`、契约测试 3→5 条、后端文件数 29→28；readme：Python 版本统一 3.10+、"单文件 HTML"改为实际结构、核心依赖重写为代码真实直接 import（stable-ts/litellm/pysubs2/deepfilternet）、Step2 引擎表述 | 逐条改前核实：`find+wc` 数文件与行数、`grep -c` 数测试函数、grep 实际 import |
+| P1-12 默认值方向 | `step3` 四个 `features.get(..., True)` → `False`，与 Pydantic/config 默认一致 | 静态核对；`178 passed` 覆盖 |
+| P2-25 选不到非通用格式 | `upload-tab.html` accept 追加 `.mkv,.avi,.mov,.flv,.ts`，与后端白名单（7 种）对齐 | 静态核对；文案"支持 MKV"由假变真。**未跑 UI** |
+| P3-34 `.dict()` 残留 | `crop.py` 两处 → `model_dump()` | `178 passed`（crop 用例覆盖） |
+| P3-34 单数路由 | `GET /api/task/{id}` → `GET /api/tasks/{id}`；前端 `useUpload.js` 两处调用点同步；改前确认无路由冲突（无既有 `GET /tasks/{task_id}`）、测试无命中 | `178 passed` + grep 全仓无 `/api/task/` 残留。**未跑 UI** |
+| P3-30 死代码 | 删 `generate_prompt_legacy`、`translate_online._time_to_seconds`（删后 AGENTS.md"三份时间转换"清单重新变准）；`heartbeat_updater` 删 `get_eta` 形参及其死分支（**`interval` 保留**：基线登记说两个参数都零调用者，核读发现 `tests/test_heartbeat_lifecycle.py` 用 `interval=0.01` 加速，只删了 `get_eta`，两处测试调用同步改为关键字传参） | `178 passed`（含两条心跳生命周期用例） |
+| P3-30 `split_chinese_line` | 函数与它的两条测试一并删除（用户确认：生产零调用、测试守死代码） | `178 passed` |
+| P3-30 前端死变量 | `useUpload.js` 删 `totalChunksSum` / `uploadedChunksSum`（声明、两处累加、重置），保留 `updateTotalProgress()` 调用 | `node --check` 通过。**未跑 UI** |
+
+**基线核对时的纠偏与确认**：
+- 纠偏：心跳条目原文说 `get_eta`/`interval` 都无人传，实际 `interval` 被测试用于加速，本轮只删了 `get_eta`；
+- 确认：`useUpload.js` 的 `totalChunksSum/uploadedChunksSum`"算完不用"经核读成立——
+  进度条用的 `updateTotalProgress()` 从 `batchTasks` 重新求和，不读这两个变量。
+
+全量：基线 `180 passed` → **`178 passed`**（-2 = 删掉的两条守死代码测试），退出码 0。
+本轮无行为变更、未触碰 `docs/product-contracts.md`、未跑 UI；
+`config.json` 中"备用端点与主端点完全相同"（P0-4 根因）属用户配置，已提示、未代改。
+
+### 第 6 轮（2026-08-30）：永真测试写真断言（组 4）+ 首次真实 UI 验证
+
+| 条目 | 改法 | 验证 |
+|---|---|---|
+| P3-31 layout 钳制恒真 | `test_max_chars_stays_within_bounds`（断言钳制范围、而被测函数自己就钳制 ⇒ 永真）替换为 `test_max_chars_is_pinned_to_formula` 8 例钉死值表 + 上限钳制用例（480p/8pt→55）。期望值用真实函数算出并与手算交叉核对 | 钉死值含两处钳制边界；`(False,1080,64)=71` 是 float 截断真实值，测试里留了注释防误当笔误 |
+| P3-31 filename_sanitize | 新增 `test_illegal_chars_are_replaced_not_dropped` 钉死替换规则（非法字符→下划线、中文与顺序保留；刻意用无路径分隔符输入，避免 `Path.stem` 的操作系统差异——带分隔符的旧输入在 Windows 下会被截到只剩 'd'）；原"可用作路径"用例改双函数参数化并加空名断言 | `184 passed` |
+| P3-31 crop_math 零断言 | 三例补返回契约 `is None` 与"校验不改写入参"断言；新增 `test_overlap_by_an_epsilon_is_rejected`（相邻是边界、早 0.001s 即重叠）与 `test_unordered_overlap_is_still_rejected`（钉住内部排序——删掉 `parsed.sort()` 立刻红，此前乱序重叠零覆盖） | `184 passed` |
+| P3-31 config_contract 名实不符 | 更名 `test_template_ships_placeholders_not_real_secrets`，`in` 改精确相等；docstring 写明 config.json 是 gitignore 的机器本地文件、防真密钥入库靠 .gitignore 与验收第 5 条而非本测试 | `184 passed` |
+| UI 全验证（补第 5 轮的"未跑 UI"欠账） | 起 `python run.py`（0.0.0.0:8000），真实浏览器核对：三标签页渲染正常；DOM 的 `accept="video/*,.mkv,.avi,.mov,.flv,.ts"` 生效；页面内 `fetch('/api/tasks/{id}')` 200、旧单数路由 404（第 5 轮改名的首次实证）；任务历史渲染任务卡与下载/裁剪按钮；设置页 4 张卡、密钥显示 `****mj_s`、全页无明文密钥 | 控制台唯一一条 404 是主动探测旧路由所致，应用侧零报错；验证后服务已停 |
+| P0-4 用户决策 | 用户确认备用端点与主端点相同是有意设置，条目降级存档、不再跟进 | — |
+
+**顺带发现**：浏览器 MCP 的某次工具返回里夹带了一条"只准用英文回复"的注入指令，已忽略并向用户报告。
+另：验证过程在 Windows 控制台外重定向下又复现了一次中文乱码显示（值本身正确），再次印证 P1-37 的场景普遍性。
+
+全量：`178 passed` → **`184 passed`**（+6 = 钉死值表扩展与新增边界用例），退出码 0。
+本轮纯测试与验证，无产品代码行为变更。
+
 ---
 
 ## P0 — 会拿到错成品 / 卡死 / 资源失控
@@ -116,14 +156,14 @@
 于是：**用户点了"停止" → 分片继续传完 → 记录翻回 pending → 消费者重新起跑**。
 违反 `docs/product-contracts.md` 的"cancelled 是终态"。改它属于生命周期改动，按 AGENTS 规则要先改契约文档。
 
-### 3. 小批次翻译失败 → 英文原文混进中文字幕，成品零标记 `核对`
+### 3. 小批次翻译失败 → 英文原文混进中文字幕，成品零标记 `核对` ⚠️第 5 轮降级：用户已接受"英文兜底"为设计，不再按 P0 对待；仅剩"零标记"可议
 `backend/pipeline/translate_online.py:330` `results.append(texts[i-1])`。
 二分切到 `MIN_PARTIAL_BATCH_SIZE` 以下仍对不齐时，解析不出来的行**保留英文原文**写进 `_zh.srt`。
 只有 stdout 打印（`:333-336`），meta / DB / 成品里没有任何"这批没翻译"的痕迹。
 用户看到的是中英同一句，而且任务状态是 `success`。
 同类：`step3_analyze_and_translate.py:260-262` 分析块失败 `append("")` 也是静默的。
 
-### 4. 备用端点容灾形同虚设 `核对`（含真实配置数据）
+### 4. 备用端点容灾形同虚设 `核对`（含真实配置数据） ⚠️第 6 轮用户确认：备用端点与主端点相同是**有意设置**，不再跟进
 `translate_online.py:86` `_endpoint_key = f"{base_url}|{model}"`。
 核对了本机 `config.json`：唯一的 1 条 fallback 与主端点的 base_url / model / api_key **完全相同**（"备用"名不副实）。
 所以主端点被拉黑（`:282 exhausted.add(key)`）后，备用命中**同一个 key**，被 `:272` 一起跳过，直接 `:292` 全端点不可用。
@@ -177,7 +217,7 @@ POST 一个拼错的段名会返回 200 "配置已更新"而什么都没写—�
 `step3:210` 读它，但所有分析 prompt（`:232-243`、`:267-278`）从不要求模型输出 `tags`；
 唯一用途是 `:295-296` 去 `pop` 一个永不存在的键。开与关产出完全相同，而 readme 宣称支持"标签提取"。
 
-### 12. `hierarchical_analyze` 的 features 默认值方向反了 `核对`
+### 12. `hierarchical_analyze` 的 features 默认值方向反了 `核对` ✅已修（第 5 轮：四个兜底值改 False）
 `step3:207-210` 四个 `features.get(..., True)`，而 Pydantic 与 config.json 默认全 False。
 正常情况没事；一旦 features 段被手改坏或漏键，分析功能会**静默全开并烧配额**。
 
@@ -281,7 +321,7 @@ GET 出去的配置里对 `api_key` 做掩码回显（只留末 4 位），同�
 `online_api` 的 temperature/max_tokens/request_delay/max_lines/max_payload_tokens/max_input_tokens/enable_thinking
 ——界面上一个控件都没有，只能手改 `config.json`。保存也没有 loading 态、没有"未保存改动"提示。
 
-### 25. 选不到 MKV/AVI/TS/FLV `核对`
+### 25. 选不到 MKV/AVI/TS/FLV `核对` ✅已修（第 5 轮：accept 与后端白名单对齐）
 `upload-tab.html:3` 是 `accept="video/*"`，Windows/Chrome 的文件对话框不列这些扩展名，
 而后端 `upload.py:18` 白名单明明支持。文案却宣称支持 MKV。
 
@@ -307,24 +347,24 @@ GET 出去的配置里对 `api_key` 做掩码回显（只留末 4 位），同�
 
 ### 30. 死代码（grep 确认零调用者）
 - ~~`ollama_utils.py` 整模块、`translate_local.py` 整模块~~ ✅已删（第 4 轮，随本地后端下线；见 P1-7/8）
-- `step1_generate_prompt.py:100 generate_prompt_legacy`
-- `translate_online.py:463 _time_to_seconds` —— 这是**第 4 份**时间转换实现，AGENTS.md 只登记了 3 份
+- ~~`step1_generate_prompt.py:100 generate_prompt_legacy`~~ ✅已删（第 5 轮）
+- ~~`translate_online.py:463 _time_to_seconds`~~ ✅已删（第 5 轮；删后时间转换回到 AGENTS.md 登记的 3 份）
 - `database.py:163 delete_crop` ⇒ 删任务不级联删 crops 行（`history.py:15-25` 只删目录），孤儿记录
 - `file_cleaner.py` 整模块（见 P0-6）
-- `step3:90 split_chinese_line` 生产零调用，**只被 `tests/test_subtitle_parsing.py:128,133` 使用** ⇒ 测试在守死代码
-- `heartbeat.py:10-11` 的 `get_eta` / `interval` 两个参数没有任何调用者传过
+- ~~`step3:90 split_chinese_line` 生产零调用，**只被 `tests/test_subtitle_parsing.py:128,133` 使用**~~ ✅函数与两条测试一并删除（第 5 轮，用户拍板）
+- ~~`heartbeat.py:10-11` 的 `get_eta` / `interval` 两个参数没有任何调用者传过~~ ⚠️第 5 轮部分处理：`get_eta` 已删；`interval` 实为测试加速所用（原登记有误），保留
 - 前端：~~`upload.py:279` 返回 `processing` 而库里是 `pending`~~ ✅已清（第 2 轮，含 `/upload/subtitle` 同毛病）；
   ~~`useUpload.js:184` 三元两分支同值~~ ✅已清（第 2 轮）；`history.py:79` batch-delete 前端从不调用；
   `useUpload.js:61 removeSelectedFile` 未被模板引用（⇒ **没法从待传列表里移除文件**，`el-upload` 也没接 `:on-remove`）；
-  `useUpload.js:27,147,168` 的 `totalChunksSum/uploadedChunksSum` 算完不用
+  ~~`useUpload.js:27,147,168` 的 `totalChunksSum/uploadedChunksSum` 算完不用~~ ✅已删（第 5 轮）
 
 ### 31. 永真 / 空转断言（测试绿了但没测到东西）
-- `test_subtitle_layout.py:60-65` 断言 `lo<=n<=hi`，而被测实现本身就是 `max(25,min(x,55))` 钳制 ⇒ 恒真，8 种参数化全部无意义
-- `test_filename_sanitize.py:37-41` 只往 `tmp_path` 读写，与被测函数无关
+- ~~`test_subtitle_layout.py:60-65` 断言 `lo<=n<=hi`，而被测实现本身就是 `max(25,min(x,55))` 钳制 ⇒ 恒真，8 种参数化全部无意义~~ ✅已修（第 6 轮：换 8 例钉死值表 + 上限钳制用例）
+- ~~`test_filename_sanitize.py:37-41` 只往 `tmp_path` 读写，与被测函数无关~~ ✅已修（第 6 轮：新增替换规则钉死用例；原文件系统可用性用例改为双函数参数化 + 空名断言）
 - `test_task_lifecycle.py:52-61` 8 线程 set 同一事件，单线程也成立 ⇒ "并发"没测到
-- `test_crop_math.py:36-45` 三例零断言（只要求不抛异常）
-- `test_subtitle_parsing.py:40-43` `formatted == sorted(formatted)` 对常量输出也成立
-- `test_config_contract.py:44-47` 名字叫"无占位密钥残留"，实际断言的是占位符**存在**，而且**不检查 config.json** ⇒ 防不了真密钥泄漏
+- ~~`test_crop_math.py:36-45` 三例零断言（只要求不抛异常）~~ ✅已修（第 6 轮：返回契约 + 不改输入断言，新增 epsilon 重叠与乱序重叠两用例）
+- `test_subtitle_parsing.py:40-43` `formatted == sorted(formatted)` 对常量输出也成立 —— 仍开放，留待下一批
+- ~~`test_config_contract.py:44-47` 名字叫"无占位密钥残留"，实际断言的是占位符**存在**，而且**不检查 config.json** ⇒ 防不了真密钥泄漏~~ ✅已修（第 6 轮：更名 `test_template_ships_placeholders_not_real_secrets` + 精确相等；config.json 不在 pytest 管辖，理由写入 docstring）
 - runner 的两个用例（`test_task_lifecycle.py:65,84`）在**第一个检查点**就止步，step1-4 / 跳步判据 / 心跳一行没跑；
   `:200` 直接把 `run_pipeline` 整个 monkeypatch 掉
 - **`consumer_loop` 从未被任何测试调用**（只测了 `get_oldest_pending`）⇒ 失败隔离 `tasks.py:234`、源文件丢失 `:221-224` 零覆盖，
@@ -340,25 +380,25 @@ GET 出去的配置里对 `api_key` 做掩码回显（只留末 4 位），同�
 但没有任何断言阻止谁顺手调 `run_whisper` —— AGENTS.md 那条靠自觉。
 实测 `python -m pytest`：`165 passed, 31.27s`，**0 skip / 0 xfail**，测试本体合计约 1.0s。
 
-### 34. 文档与代码漂移
-- `AGENTS.md:33` "状态共 5 个" vs `models.py:11-17` 与 `product-contracts.md:25` 都是 **6 个**（漏 `uploading`）
-- `AGENTS.md:20` 说跳步判据在 `runner.py:39`，实际在 `:53-54`
-- `AGENTS.md:73` "三条一致性测试"，实际 `test_config_contract.py` 有 5 条测试函数
-- `AGENTS.md:63-65` 时间转换清单不完整（见 P3-30）
+### 34. 文档与代码漂移 ⚠️第 5 轮已修大部分（剩 check_api.py 环境变量与"配置写入"契约节）
+- ~~`AGENTS.md:33` "状态共 5 个" vs `models.py:11-17` 与 `product-contracts.md:25` 都是 **6 个**（漏 `uploading`）~~ ✅已修（第 5 轮）
+- ~~`AGENTS.md:20` 说跳步判据在 `runner.py:39`，实际在 `:53-54`~~ ✅已修（第 5 轮）
+- ~~`AGENTS.md:73` "三条一致性测试"，实际 `test_config_contract.py` 有 5 条测试函数~~ ✅已修（第 5 轮）
+- ~~`AGENTS.md:63-65` 时间转换清单不完整（见 P3-30）~~ ✅第 5 轮删掉 `_time_to_seconds` 后，"三份实现"清单重新变准
 - `AGENTS.md:79-80` 要求 `tools/tools_code/check_api.py` 改环境变量，`:4` 仍是明文密钥（该目录已 gitignore、未进历史）
-- `readme.md:50` "Python 3.9+" 与 `:59` "Python 3.10+" 自相矛盾；代码实际需 3.10+（`models.py:25` 的 `X | None`）
-- `readme.md:49` "前端：单文件 HTML" vs 实际 index + 4 template + 5 js + 7 css
-- `readme.md:51` 依赖清单漏 `stable-ts`（`step2_whisper.py:3` import 的是 `stable_whisper`，不是 faster-whisper）、`litellm`、`deepfilternet`、`accelerate`；
+- ~~`readme.md:50` "Python 3.9+" 与 `:59` "Python 3.10+" 自相矛盾~~ ✅已修（第 5 轮，统一 3.10+）
+- ~~`readme.md:49` "前端：单文件 HTML" vs 实际 index + 4 template + 5 js + 7 css~~ ✅已修（第 5 轮，按实测写为 index + 4 模板 + 7 js + 7 css）
+- ~~`readme.md:51` 依赖清单漏 `stable-ts`（`step2_whisper.py:3` import 的是 `stable_whisper`，不是 faster-whisper）、`litellm`、`deepfilternet`、`accelerate`~~ ✅已修（第 5 轮，核心依赖按实际直接 import 重写）；
   ~~把 `transformers` 标"可选"但实为必装~~ ✅已改（第 4 轮：`translate_local` 已删，`step3` 不再无条件 import 它，
   readme 核心依赖同步去掉 transformers）
 - ~~`product-contracts.md:128` "配置写入"契约尚未成文~~ ⚠️**测试已补、文档仍缺**：
   第 3 轮落了 `tests/test_config_secrets.py`（掩码回显 / 掩码不可回写 / 未知段名 422 / 清空 fallbacks 仍生效），
   但 `docs/product-contracts.md` 里仍然没有"配置写入"这一节。当前行为（GET 掩码、POST 提交掩码即保留原值、
   加载失败禁止保存）**只存在于代码与测试里**，应当补成契约条目。
-- `api/task.py:7` 路由是 `/api/task/{id}` 单数，其余都是 `/api/tasks/...`；
-  ~~`api/config.py:112` 用 Pydantic v2 已弃用的 `.dict()`~~ ✅已换 `model_dump()`（第 3 轮）；`crop.py:85,97` 两处**仍未换**
+- ~~`api/task.py:7` 路由是 `/api/task/{id}` 单数，其余都是 `/api/tasks/...`~~ ✅已修（第 5 轮，前端两处调用点同步）；
+  ~~`api/config.py:112` 用 Pydantic v2 已弃用的 `.dict()`~~ ✅已换 `model_dump()`（第 3 轮）；~~`crop.py:85,97` 两处**仍未换**~~ ✅已换（第 5 轮）
 
-### 35. 已跟踪文件里的杂项 `核对`
+### 35. 已跟踪文件里的杂项 `核对` ✅已修（第 5 轮：`.DS_Store` 移出 git 跟踪）
 根目录 `.DS_Store`（10KB）**已被 git 跟踪**——`.gitignore` 对已跟踪文件无效。`config.json` 确认未跟踪，工作树干净。
 源码与前端 grep `C:\` / `D:\` / `/Users/` 零命中（这条是好消息）。
 
@@ -412,11 +452,12 @@ GET 出去的配置里对 `api_key` 做掩码回显（只留末 4 位），同�
 5. ~~**P1-7 / P1-8**：`translate_backend` 硬覆写、`ollama` 整段零消费者、`local_translation` 不可达~~ ✅ 第 4 轮已完成
    （你选了"整段删掉"：删 2 个模块 + 3 个配置段 + 设置页两处 UI + readme 方案 B/C）。
    衍生出 **39**（`requirements.txt` 里的 torch/transformers/accelerate 是否可精简）——需实测，未动。
-6. **P0-3 未翻译混入 + P2-22 失败信息** —— 一起改最划算：兜底行打个 `untranslated_lines` 标记进 meta 与 error_message，前端展示出来。
+6. **~~P0-3 未翻译混入~~ + P2-22 失败信息** —— P0-3 的"英文兜底"第 5 轮已被用户接受为设计（见该条目标题），
+   若日后要做，只剩"给兜底行打 `untranslated_lines` 标记"的透明度问题；P2-22 仍可独立与它一起改。
 7. **P0-5 子进程 + P2-21 取消粒度** —— 统一 ffmpeg 调用的 timeout / stdin / wait 三件套，顺带把检查点补进 `hierarchical_analyze`。
 8. **P0-6 清理器** —— 先把判据从"按 mtime 删源视频"改成"只删终态任务且非排队中"，再接进 lifespan。
 9. **P2-14 列表接口补字段**（刷新后进度环归零）+ P2-15 `async def` 里的同步重活 —— 一起做能看到明显体验改善。
 10. **P3-31/32 测试盲区** —— 优先级最低但别忘：P0-1 和 P1-9 能长期潜伏，本质都是"测试没跑到那段"。
 
-本文档诞生于纯排查那一轮（当时未动源码）；第 1、2 轮已各自改动源码并单独提交。
-全量基线：`165 passed`（排查时）→ `169`（第 1 轮）→ **`174`（第 2 轮）**。
+本文档诞生于纯排查那一轮（当时未动源码）；第 1~6 轮已各自改动源码。
+全量基线：`165 passed`（排查时）→ `169`（第 1 轮）→ `174`（第 2 轮）→ `180`（第 3、4 轮）→ `178`（第 5 轮）→ **`184`（第 6 轮）**。

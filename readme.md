@@ -40,15 +40,15 @@
         ↓
  ┌─────────────────────────────────────────────┐
  │ Step 1: 标题分析 → 生成 ASR 提示词            │
- │ Step 2: faster-whisper 语音识别 → 英文 .srt  │
+ │ Step 2: stable-ts (faster-whisper) 语音识别 → 英文 .srt  │
  │ Step 3: 内容分析 + 术语注入 + 批量翻译 → 中文 .srt │
  │ Step 4: 生成 ASS → FFmpeg 压制双语字幕         │
  └─────────────────────────────────────────────┘
 ```
 
-- **前端**：单文件 HTML，Vue 3 + Element Plus（CDN 引入），不需构建。
-- **后端**：Python 3.9+，FastAPI + aiosqlite（SQLAlchemy 异步）。
-- **核心依赖**：faster-whisper, pysubs2, requests。
+- **前端**：`index.html` + 4 个标签页模板 + 7 个 JS 模块 + 7 个 CSS，Vue 3 + Element Plus（CDN 引入），不需构建。
+- **后端**：Python 3.10+，FastAPI + aiosqlite（SQLAlchemy 异步）。
+- **核心依赖**：stable-ts（faster-whisper 后端）、litellm、pysubs2、deepfilternet（降噪，可选）。
 
 ---
 

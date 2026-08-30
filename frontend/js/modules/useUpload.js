@@ -24,8 +24,6 @@ export function useUpload(task) {
     const batchDialogVisible = ref(false);
 
     let isUploadingFlag = false;
-    let totalChunksSum = 0;
-    let uploadedChunksSum = 0;
 
     // 计算当前批次索引（第一个 processing 任务的序号）
     const currentBatchIndex = computed(() => {
@@ -143,8 +141,6 @@ export function useUpload(task) {
 
         await uploadDB.save({ uploadId, fileName: file.name, fileSize: file.size, totalChunks, timestamp: Date.now() });
 
-        // 累计总分片数（只累加一次）
-        totalChunksSum += totalChunks;
         updateTotalProgress();
 
         for (let i = startChunk; i < totalChunks; i++) {
@@ -165,7 +161,6 @@ export function useUpload(task) {
             if (entry) {
                 entry.uploadedChunks = i + 1;
             }
-            uploadedChunksSum += 1;
             updateTotalProgress();
 
             await uploadDB.save({ uploadId, fileName: file.name, fileSize: file.size, totalChunks, timestamp: Date.now() });
@@ -244,8 +239,6 @@ export function useUpload(task) {
         }
 
         // 重置累计进度
-        totalChunksSum = 0;
-        uploadedChunksSum = 0;
         uploadChunkProgress.total = 0;
         uploadChunkProgress.uploaded = 0;
 
@@ -349,7 +342,7 @@ export function useUpload(task) {
 
         for (const t of tasks) {
             try {
-                const res = await fetch('/api/task/' + t.task_id);
+                const res = await fetch('/api/tasks/' + t.task_id);
                 if (!res.ok) continue;
                 const data = await res.json();
                 // 更新 batchTasks 中的状态
@@ -391,8 +384,8 @@ export function useUpload(task) {
             }
         }
         if (current && current.task_id) {
-            // 从 /api/task 获取完整数据并更新 task
-            fetch('/api/task/' + current.task_id)
+            // 从 /api/tasks 获取完整数据并更新 task
+            fetch('/api/tasks/' + current.task_id)
                 .then(res => res.json())
                 .then(data => {
                     if (data && data.task_id) {

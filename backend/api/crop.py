@@ -82,7 +82,7 @@ async def create_crop_task(task_id: str, req: CropRequest):
                 raise ValueError(f"时间段超出视频范围 (0 ~ {duration:.1f}s)")
 
         # 如果是删除模式，自动算出需要保留的补集
-        segments_for_backend = [s.dict() for s in req.segments]
+        segments_for_backend = [s.model_dump() for s in req.segments]
         if req.mode == "remove":
             segments_for_backend = _remove_to_keep(segments_for_backend, duration)
 
@@ -94,7 +94,7 @@ async def create_crop_task(task_id: str, req: CropRequest):
 
     crop_id = str(uuid.uuid4())
     # 数据库里存的是用户原始意图（方便前端展示）
-    await create_crop(crop_id, task_id, [s.dict() for s in req.segments])
+    await create_crop(crop_id, task_id, [s.model_dump() for s in req.segments])
 
     # 后台执行：传入转换后的保留段
     asyncio.create_task(

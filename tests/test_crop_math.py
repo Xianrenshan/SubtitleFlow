@@ -34,15 +34,30 @@ def seg(start, end):
 
 
 def test_valid_segments_pass():
-    validate_segments([seg("0", "10"), seg("10", "20")], video_duration=30)
+    segments = [seg("0", "10"), seg("10", "20")]
+    assert validate_segments(segments, video_duration=30) is None
+    # 校验不得改写调用方的段列表（crop.py 之后还要继续用它喂 ffmpeg）
+    assert segments == [seg("0", "10"), seg("10", "20")]
 
 
 def test_adjacent_boundary_is_not_an_overlap():
-    validate_segments([seg("0", "10"), seg("10", "20"), seg("20", "25")], video_duration=25)
+    assert validate_segments([seg("0", "10"), seg("10", "20"), seg("20", "25")], video_duration=25) is None
+
+
+def test_overlap_by_an_epsilon_is_rejected():
+    """相邻是合法边界，早 0.001 秒就是重叠——钳的必须是 <= 而不是 <。"""
+    with pytest.raises(ValueError, match="不能重叠"):
+        validate_segments([seg("0", "10"), seg("9.999", "20")], video_duration=25)
 
 
 def test_unordered_but_disjoint_segments_pass():
-    validate_segments([seg("20", "25"), seg("0", "10")], video_duration=30)
+    assert validate_segments([seg("20", "25"), seg("0", "10")], video_duration=30) is None
+
+
+def test_unordered_overlap_is_still_rejected():
+    """乱序传入的重叠也必须被抓住——钉住内部先排序再比较，删掉排序这行就红。"""
+    with pytest.raises(ValueError, match="不能重叠"):
+        validate_segments([seg("10", "20"), seg("0", "12")], video_duration=30)
 
 
 def test_empty_segment_list_rejected():

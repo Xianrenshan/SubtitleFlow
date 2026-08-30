@@ -86,30 +86,6 @@ def extract_json(text):
     return None
 
 
-def split_chinese_line(text: str, max_chars: int = 40) -> str:
-    if len(text) <= max_chars:
-        return text
-    lines = []
-    current = ""
-    for char in text:
-        current += char
-        if len(current) >= max_chars:
-            break_point = -1
-            for i in range(len(current) - 1, max_chars // 2, -1):
-                if current[i] in "，。！？；：、,.!?;:":
-                    break_point = i + 1
-                    break
-            if break_point > 0:
-                lines.append(current[:break_point])
-                current = current[break_point:]
-            else:
-                lines.append(current)
-                current = ""
-    if current:
-        lines.append(current)
-    return "\n".join(lines)
-
-
 def _build_sample_text(entries: list) -> str:
     """从字幕条目中采样，用于提示词生成"""
     total = len(entries)
@@ -203,10 +179,12 @@ def hierarchical_analyze(entries, config, progress_callback=None, progress_dict=
     分层分析：摘要、标题、广告检测。
     """
     features = config.get("features", {})
-    ENABLE_AD = features.get("enable_ad_detection", True)
-    ENABLE_SUMMARY = features.get("enable_summary", True)
-    ENABLE_TITLES = features.get("enable_titles", True)
-    ENABLE_TAGS = features.get("enable_tags", True)
+    # 兜底值必须与 config.example.json / Pydantic 默认一致（全 False）：
+    # 写成 True 的话，features 段一旦缺键，分析功能会静默全开并烧配额。
+    ENABLE_AD = features.get("enable_ad_detection", False)
+    ENABLE_SUMMARY = features.get("enable_summary", False)
+    ENABLE_TITLES = features.get("enable_titles", False)
+    ENABLE_TAGS = features.get("enable_tags", False)
 
     if not (ENABLE_AD or ENABLE_SUMMARY or ENABLE_TITLES or ENABLE_TAGS):
         print("⚡ 所有分析功能已关闭，跳过 LLM 元数据分析")

@@ -1,6 +1,6 @@
 <div>
   <div class="glass-card" v-if="!task">
-    <el-upload class="upload-zone" drag :auto-upload="false" :on-change="onFileChange" accept="video/*" :limit="0" multiple v-model:file-list="fileList">
+    <el-upload class="upload-zone" drag :auto-upload="false" :on-change="onFileChange" accept="video/*,.mkv,.avi,.mov,.flv,.ts" :limit="0" multiple v-model:file-list="fileList">
       <div style="font-size: 32px; margin-bottom: 12px;">📁</div>
       <div style="font-size: 16px; font-weight: 600; margin-bottom: 8px;">拖拽视频文件到此处</div>
       <div style="font-size: 13px; color: var(--text-secondary);">支持 MP4、WebM、MKV 等格式，或点击选择文件（支持批量）</div>

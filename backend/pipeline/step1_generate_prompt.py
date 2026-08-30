@@ -94,15 +94,3 @@ NBA Draft, 2018 NBA Draft, Luka Doncic, Doncic, Trae Young, Deandre Ayton, Marvi
     except Exception as e:
         print(f"[step1] ❌ 生成失败: {e}")
         return ""
-
-
-# 兼容旧接口：如果其他地方还调用 generate_prompt 并期望 dict，提供空 dict 回退
-def generate_prompt_legacy(video_path: Path, config: dict) -> dict:
-    """旧版兼容接口，返回空 dict（不再使用）"""
-    print("[step1] 警告：调用了已废弃的 generate_prompt_legacy")
-    return {
-        "domain": "general",
-        "terms": [],
-        "style": "",
-        "asr_hints": []
-    }

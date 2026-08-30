@@ -4,7 +4,7 @@ from backend.models import TaskResponse, TaskStatus
 
 router = APIRouter()
 
-@router.get("/task/{task_id}")
+@router.get("/tasks/{task_id}")
 async def task_status(task_id: str):
     task = await get_task(task_id)
     if not task:

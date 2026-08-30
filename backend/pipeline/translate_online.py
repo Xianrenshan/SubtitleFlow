@@ -458,9 +458,3 @@ def batch_translate_online(entries: List[Dict], config: dict,
             time.sleep(request_delay)
 
     return all_translated
-
-
-def _time_to_seconds(time_str: str) -> float:
-    """SRT 时间格式转秒数"""
-    h, m, s = time_str.replace(',', '.').split(':')
-    return int(h) * 3600 + int(m) * 60 + float(s)

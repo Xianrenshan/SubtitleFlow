@@ -41,9 +41,12 @@ RUNTIME_ONLY_KEYS = {"translation_system_prompt", "safe_base_name", "original_fi
                      "_fallback_exhausted"}
 
 
-def test_template_is_valid_json_and_has_no_placeholder_secrets_left(template):
+def test_template_ships_placeholders_not_real_secrets(template):
+    """模板必须带占位密钥——能进仓库的只允许是占位符。
+    真实 config.json 被 gitignore、且每台机器不同，不在 pytest 管辖范围；
+    防真密钥入库靠 .gitignore 与 AGENTS 验收第 5 条，不靠这条测试。"""
     assert template, "配置模板不应为空"
-    assert "REPLACE-WITH-YOUR-API-KEY" in template["online_api"]["api_key"]
+    assert template["online_api"]["api_key"] == "REPLACE-WITH-YOUR-API-KEY"
     assert template["online_api"]["fallbacks"] == []
 
 

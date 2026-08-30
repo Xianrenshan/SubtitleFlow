@@ -21,7 +21,7 @@ def test_heartbeat_stops_when_cancelled_like_runner_does():
 
         # 与 runner.py 完全同构：create_task(heartbeat_updater(...)) 然后 cancel 得到的 task
         heartbeat_task = asyncio.create_task(
-            heartbeat_updater("语音识别", cb, lambda: 42, None, 0.01)
+            heartbeat_updater("语音识别", cb, lambda: 42, interval=0.01)
         )
         await asyncio.sleep(0.06)
         assert calls["n"] > 0, "心跳一次都没跑，测试本身无效"
@@ -55,7 +55,7 @@ def test_progress_write_failure_keeps_heartbeat_alive_and_quiet():
                 raise RuntimeError("database is locked")
 
         heartbeat_task = asyncio.create_task(
-            heartbeat_updater("分析与翻译", flaky_cb, lambda: 7, None, 0.01)
+            heartbeat_updater("分析与翻译", flaky_cb, lambda: 7, interval=0.01)
         )
         await asyncio.sleep(0.05)
         first = ticks["n"]

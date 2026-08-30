@@ -11,7 +11,6 @@ from backend.pipeline.step3_analyze_and_translate import (
     _fallback_system_prompt,
     extract_json,
     parse_subtitle_entries,
-    split_chinese_line,
 )
 from backend.pipeline.subtitle_reconstruction import format_timestamp
 
@@ -121,20 +120,6 @@ def test_extract_json_tolerates_nested_objects():
 @pytest.mark.parametrize("text", ["", "完全没有任何结构", '{"broken": '])
 def test_extract_json_returns_none_when_absent_or_malformed(text):
     assert extract_json(text) is None
-
-
-# ========== split_chinese_line ==========
-def test_split_chinese_line_keeps_short_text_intact():
-    assert split_chinese_line("短句不处理", max_chars=40) == "短句不处理"
-
-
-def test_split_chinese_line_breaks_on_punctuation_and_loses_nothing():
-    text = "第一段说完了，第二段也说完了，第三段还在继续说着一些有的没的话。"
-    out = split_chinese_line(text, max_chars=15)
-    lines = out.split("\n")
-    assert len(lines) > 1
-    assert "".join(lines) == text
-    assert all(len(line) <= 15 for line in lines)
 
 
 # ========== _fallback_system_prompt ==========

@@ -1,7 +1,7 @@
 # SubtitleFlow — 给 AI 会话的项目说明
 
 个人项目：上传英文视频 → 输出带中英双语字幕的成品。FastAPI 后端 + CDN 引入的 Vue 3 前端，无构建步骤。
-后端约 3.9k 行，29 个 Python 文件。**任何改动请遵守文末的验收标准。**
+后端约 3.9k 行，28 个 Python 文件。**任何改动请遵守文末的验收标准。**
 
 ## 流水线与步骤间契约
 
@@ -17,7 +17,7 @@
 - 唯一的跨步格式：`<idx>\n<HH:MM:SS,mmm> --> <HH:MM:SS,mmm>\n<text>\n\n`。
   写方是 `subtitle_reconstruction.format_timestamp`，读方是 `step3.parse_subtitle_entries` 里的硬编码正则。
   **改任一侧格式必须同时改另一侧**，`tests/test_subtitle_parsing.py` 有往返测试会挡。
-- 步骤可跳过重跑，判据是"输出文件存在且非空"（`runner.py:39`）。
+- 步骤可跳过重跑，判据是"输出文件存在且非空"（`runner.py:53-54`）。
 - `<base>_words.json`（词级时间戳）**刻意保留产出**：暂无消费者，留给未来重切分/卡拉OK类需求；step4 不再接收其路径。
 
 ## 配置
@@ -30,7 +30,7 @@
 
 ## 任务生命周期
 
-状态共 5 个：`pending / processing / success / failed / cancelled`；消费者（`backend/tasks.py` consumer_loop）
+状态共 6 个：`uploading / pending / processing / success / failed / cancelled`；消费者（`backend/tasks.py` consumer_loop）
 **串行**取队列任务，失败隔离（一个任务失败不连坐排队任务）。停止（`POST /api/tasks/{id}/cancel`）
 走协作式取消：步骤之间查状态、翻译批循环与 ffmpeg 进度循环轮询事件（`backend/cancellation.py`）；
 Whisper 转录不可打断，跑完后即止步，**不再发起后续 API 调用**。
@@ -73,7 +73,7 @@ python -m pytest                      # 全离线：不联网、不加载模型�
 1. `python -m pytest` 全绿。不许随手加 `xfail`/`skip` 来让测试通过；确实要钉住已知缺陷时用 `strict=True`，
    并在 reason 里写清"修好后请删标记"。
 2. 新增或改名配置键：同步 `config.example.json` + `backend/api/config.py` 的 Pydantic 模型，
-   并确认 `tests/test_config_contract.py` 三条一致性测试仍绿——它是防静默失效的护栏，不要放宽它。
+   并确认 `tests/test_config_contract.py` 五条一致性测试仍绿——它是防静默失效的护栏，不要放宽它。
 3. 改动 `subtitle_reconstruction` / `translate_online` / `step4` 的切分、降级、排版逻辑：
    补或改对应测试，不要在没跑过 pytest 的情况下声称"改好了"。
 4. 不引入构建系统、前端测试框架或 CI：本项目刻意保持零构建、依赖里有 torch 和模型权重，CI 不划算。

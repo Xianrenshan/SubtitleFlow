@@ -7,7 +7,6 @@ async def heartbeat_updater(
     step_name: str,
     progress_callback: Callable[[str, int, float, float], Awaitable[None]],
     get_progress: Callable[[], int],
-    get_eta: Callable[[], float] = None,
     interval: float = 1.0
 ):
     """
@@ -28,14 +27,11 @@ async def heartbeat_updater(
         if progress != last_progress:
             # 进度变化，重新计算 ETA
             last_progress = progress
-            if get_eta:
-                cached_eta = get_eta()
+            if progress > 0 and elapsed > 0:
+                total_estimated = (elapsed / progress) * 100
+                cached_eta = max(0, total_estimated - elapsed)
             else:
-                if progress > 0 and elapsed > 0:
-                    total_estimated = (elapsed / progress) * 100
-                    cached_eta = max(0, total_estimated - elapsed)
-                else:
-                    cached_eta = None
+                cached_eta = None
         # 每次心跳都发送当前已用时间和缓存的 ETA
         try:
             await progress_callback(step_name, progress, elapsed, cached_eta)

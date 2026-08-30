@@ -34,8 +34,17 @@ def test_length_limits_differ_by_purpose(fn, limit):
     assert len(fn("x" * 100 + ".mp4")) == limit
 
 
-def test_sanitized_name_is_usable_as_a_path(tmp_path):
-    name = _generate_safe_base_name(NASTY)
+@pytest.mark.parametrize("fn", [_sanitize_filename, _generate_safe_base_name])
+def test_illegal_chars_are_replaced_not_dropped(fn):
+    """钉死替换规则：非法字符逐个换成下划线，合法字符（含中文）原样保留、顺序不变。
+    用不含路径分隔符的输入，避免 Path.stem 在不同操作系统上拆分行为不一致。"""
+    assert fn('clip:名<称>*?"a|b') == "clip_名_称____a_b"
+
+
+@pytest.mark.parametrize("fn", [_sanitize_filename, _generate_safe_base_name])
+def test_sanitized_name_is_usable_as_a_path(fn, tmp_path):
+    name = fn(NASTY)
+    assert name, "清洗结果为空的话，下游拼出的文件路径会直接炸"
     p = tmp_path / f"{name}.srt"
     p.write_text("ok", encoding="utf-8")
     assert p.read_text(encoding="utf-8") == "ok"

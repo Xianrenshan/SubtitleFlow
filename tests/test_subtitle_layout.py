@@ -57,12 +57,26 @@ def test_chinese_font_never_smaller_than_english(height):
 
 
 # ========== calculate_max_chars_per_line ==========
-@pytest.mark.parametrize("is_chinese,bounds", [(True, (25, 55)), (False, (50, 120))])
-@pytest.mark.parametrize("height,font_size", [(480, 24), (1080, 64), (2160, 172), (3840, 400)])
-def test_max_chars_stays_within_bounds(is_chinese, bounds, height, font_size):
-    lo, hi = bounds
-    n = calculate_max_chars_per_line(height, font_size, is_chinese)
-    assert lo <= n <= hi
+# 期望值由现公式（95%~96% 宽估算 / 字宽比例 / 上下钳制）逐个算出后钉死：
+# 改公式、改比例、改钳制边界，这里必须红。注意 (False,1080,64) 的 71 是
+# float 截断的真实结果（1843.2/25.6 略小于 72），不是笔误。
+@pytest.mark.parametrize("is_chinese,height,font_size,expected", [
+    (True, 480, 24, 52),
+    (True, 1080, 64, 44),
+    (True, 2160, 172, 32),
+    (True, 3840, 400, 25),     # 恰好落在中文下限钳制
+    (False, 480, 24, 85),
+    (False, 1080, 64, 71),
+    (False, 2160, 172, 53),
+    (False, 3840, 400, 50),     # 恰好落在英文下限钳制
+])
+def test_max_chars_is_pinned_to_formula(is_chinese, height, font_size, expected):
+    assert calculate_max_chars_per_line(height, font_size, is_chinese) == expected
+
+
+def test_max_chars_hits_upper_clamp_on_small_font():
+    # 480p + 8pt 字号按公式算出 157，必须被上限钳回 55
+    assert calculate_max_chars_per_line(480, 8, True) == 55
 
 
 def test_max_chars_grows_when_font_shrinks():
