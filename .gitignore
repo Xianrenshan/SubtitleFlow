@@ -10,6 +10,7 @@ dist/
 build/
 test_video/
 config.json
+config.json.bak*
 tools_code
 frontend-app/node_modules/
 .DS_Store

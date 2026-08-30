@@ -3,7 +3,6 @@ import re
 import time
 import random
 from pathlib import Path
-from backend.pipeline.translate_local import batch_translate_local
 from backend.pipeline.translate_online import batch_translate_online, call_api_with_prompt
 
 ANALYSIS_CHUNK_SIZE = 80
@@ -302,29 +301,15 @@ def hierarchical_analyze(entries, config, progress_callback=None, progress_dict=
 
 def batch_translate(entries, video_prompt: dict, config, progress_callback=None, progress_dict=None,
                     cancel_check=None):
-    """
-    批量翻译入口
-    """
-    backend = config.get("translate_backend", "online_api")
-    if backend != "online_api":
-        print(f"[translate] 配置的翻译后端为 '{backend}'，强制切换为在线 API")
-        config = dict(config)
-        config["translate_backend"] = "online_api"
-        backend = "online_api"
+    """批量翻译入口（唯一后端：在线 API）。"""
+    system_prompt = config.get("translation_system_prompt", "")
+    if not system_prompt:
+        print("[batch_translate] ⚠️ 未找到 tailored system prompt，使用 fallback")
+        system_prompt = _fallback_system_prompt(video_prompt)
+        config["translation_system_prompt"] = system_prompt
 
-    if backend == "online_api":
-        system_prompt = config.get("translation_system_prompt", "")
-        if not system_prompt:
-            print("[batch_translate] ⚠️ 未找到 tailored system prompt，使用 fallback")
-            system_prompt = _fallback_system_prompt(video_prompt)
-            config["translation_system_prompt"] = system_prompt
-        
-        print(f"[batch_translate] 使用 tailored System Prompt，长度: {len(system_prompt)} 字符")
-        return batch_translate_online(entries, config, progress_callback, progress_dict, cancel_check)
-    elif backend == "local_transformers":
-        return batch_translate_local(entries, config, progress_callback, progress_dict)
-    else:
-        return batch_translate_online(entries, config, progress_callback, progress_dict, cancel_check)
+    print(f"[batch_translate] 使用 tailored System Prompt，长度: {len(system_prompt)} 字符")
+    return batch_translate_online(entries, config, progress_callback, progress_dict, cancel_check)
 
 
 def run_analysis_and_translate(en_txt_path: Path, config: dict, output_dir: Path = None,

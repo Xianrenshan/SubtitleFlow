@@ -6,23 +6,14 @@ const { ref, reactive } = window.Vue;
 export function useConfig() {
     const configForm = reactive({
         features: { enable_asr_prompt: true, enable_ad_detection: false, enable_summary: false, enable_titles: false },
-        // 必须与后端 OllamaConfig 的三段结构齐全，否则设置页保存会被校验拒绝
-        ollama: {
-            translate: { model: 'qwen2:7b', temperature: 0.1 },
-            analysis: { model: 'qwen2:7b', temperature: 0.1 },
-            prompt_generation: { model: 'qwen2:7b', temperature: 0.1 }
-        },
-        translate_backend: 'ollama',
         online_api: { 
             provider: 'openai', 
             base_url: 'https://api.openai.com', api_key: '', model: 'gpt-3.5-turbo', fallbacks: [] 
         },
-        local_translation: { model_dir: '', topic: '' },
         font: { zh: 'SimHei', en: 'Arial', scale: 1.0 },
         intro: { enable: false, video_path: '' }
     });
 
-    const topicPreset = ref('');
     const configSaved = ref(false);
     const configLoaded = ref(false);      // 只有拉取成功过才允许保存
     const configLoadError = ref('');
@@ -67,18 +58,6 @@ export function useConfig() {
                 window.ElementPlus.ElMessage.success(`备用 ${idx + 1} 已切换至 ${val}，URL 与模型已更新`);
             }
         }
-    };
-
-    const onTopicChange = (val) => {
-        const topics = { 
-            football: 'football match analysis tactics players', 
-            f1: 'F1 racing driver circuit lap time strategy', 
-            basketball: 'basketball game players tactics score', 
-            esports: 'esports game tournament players strategy' 
-        };
-        if (val && val !== 'custom') configForm.local_translation.topic = topics[val];
-        else if (val === 'custom') configForm.local_translation.topic = '';
-        else configForm.local_translation.topic = '';
     };
 
     const addFallback = () => {
@@ -144,13 +123,11 @@ export function useConfig() {
 
     return {
         configForm,
-        topicPreset,
         configSaved,
         configLoaded,
         configLoadError,
         onProviderChange,
         onFallbackProviderChange,
-        onTopicChange,
         addFallback,
         removeFallback,
         saveConfig,

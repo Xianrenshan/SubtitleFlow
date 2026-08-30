@@ -141,7 +141,6 @@ async def run_pipeline(video_path: Path, config: dict, progress_callback: Callab
         else:
             await set_step_started("分析与翻译")
             await progress_callback("分析与翻译", 0, 0, None, force=True)
-            config["translate_backend"] = "online_api"
             updater3 = make_sync_updater("分析与翻译")
             translate_progress = {"percent": 0}
             heartbeat_task3 = asyncio.create_task(

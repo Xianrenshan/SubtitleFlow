@@ -71,6 +71,30 @@
 （验证走的是 `SUBTITLEFLOW_CONFIG` + 临时 DB/目录，用毕已删；`config.json` 仍为 3050 字节 / 08-29 19:20）。
 唯一副作用见 **36a**：`tasks.db` 被一次 `init_db()` 补上了 `batch_id` 列（预期内的自动迁移）。
 
+### 第 4 轮（2026-08-30）：P1-7 + P1-8 本地/ollama 翻译后端整段下线（用户决策：删）
+
+| 范围 | 改动 |
+|---|---|
+| 实现 | 删除 `backend/pipeline/ollama_utils.py`、`backend/pipeline/translate_local.py` 两个模块（`git rm`，历史可恢复）；`step3` 去掉无条件 `import batch_translate_local` 与 `batch_translate` 里的三分支后端选择，折叠为只走在线 API；`runner.py` 去掉 `config["translate_backend"] = "online_api"` 那行硬覆写 |
+| 配置 | `config.example.json` 与实际 `config.json` 各删 `translate_backend` / `ollama`（18 键）/ `local_translation`；`api/config.py` 删 `OllamaModelConfig`、`OllamaConfig`、`LocalTranslationConfig` 及 `ConfigUpdate` 对应三字段。顶层段 11 → **8** |
+| 前端 | 设置页删"模型设置"整卡（ollama 分析/翻译模型与温度）、"翻译方式"下拉（两个选了也不生效的选项）、local_transformers 的模型路径/视频主题两行；在线 API 卡片改为无条件显示；`useConfig.js` 同步删 `ollama`/`translate_backend`/`local_translation` 初始值与 `topicPreset`/`onTopicChange` |
+| 文档 | `readme.md` "翻译后端三选一（方案 A/B/C）"改写为只有在线 API；核心依赖去掉 `transformers` |
+
+**为什么必须连 `config.json` 一起删**：第 3 轮已上 `extra="forbid"`，若真实配置里留着这三段，
+`GET /api/config` 会把它们带回表单、表单再原样提交 → **设置页保存直接 422**。
+备份保留在 `config.json.bak-20260830`（已给 `.gitignore` 补 `config.json.bak*`，密钥不会被跟踪）。
+
+**验证**：`180 passed` 不变、退出码 0；`test_config_contract.py` 5 条在"模板/Pydantic/读取者三方都只剩 8 段"
+的新事实下全绿（**未放宽任何断言**）；折叠后的 `batch_translate` 单独冒烟——两条 prompt 来源都正常
+（配置已有 → 直接透传；没有 → 生成 fallback 并写回，986 字符）。
+真实浏览器复验：设置页渲染 4 张卡（功能开关 / 翻译 API / 字幕样式 / 片头设置）、页面不再出现
+"分析模型/翻译方式/视频主题"等字样、点保存 → `POST /api/config 200` + toast"配置保存成功"、
+**保存后落盘配置与仓库旁 `config.json` 深度等价（幂等）**、`api_key` 仍是 116 位真值不是掩码、
+服务端日志 0 异常、浏览器控制台 0 消息。验证走隔离实例（临时配置/临时库/临时上传目录），用毕已删。
+
+**顺带确认的一件事**：本轮又一个验证脚本因为没先 `import backend.main` 就在 step3 的
+`⚠️` print 上抛了 `UnicodeEncodeError` —— 反向印证了 P1-37 的判断不是理论推演。
+
 ---
 
 ## P0 — 会拿到错成品 / 卡死 / 资源失控
@@ -122,7 +146,7 @@
 
 ## P1 — 静默失效与配置陷阱（和当年那个段名 bug 同一形态）
 
-### 7. 用户在界面选的翻译后端被代码硬覆盖 `核对`
+### 7. 用户在界面选的翻译后端被代码硬覆盖 `核对` ✅已修（第 4 轮：本地后端整段下线）
 `runner.py:140` `config["translate_backend"] = "online_api"` 无条件写死；
 `step3_analyze_and_translate.py:309-313` 又强制一次。
 于是 `step3:324-325` 的 `local_transformers` 分支和 `:326-327` else 分支**永远执行不到**，
@@ -130,7 +154,7 @@
 而 `api/config.py:99` 的默认值还写着 `"ollama"`，`config-tab.html:18` 下拉里还摆着两个不可用选项，
 readme 里还写着"方案 C"。**界面上能选，选了就 silently 变在线 API。**
 
-### 8. `ollama` 整段 18 个键零消费者，而且护栏测试被骗过 `核对`
+### 8. `ollama` 整段 18 个键零消费者，而且护栏测试被骗过 `核对` ✅段已删（第 4 轮）；⚠️"正则扫字面量不看可达性"的护栏盲区仍未修
 唯一读 `config["ollama"]` 的是 `backend/pipeline/ollama_utils.py`，而该模块**在全仓零 import**（已 grep 确认）。
 `tests/test_config_contract.py:32` 的"每段都有人读"是正则扫字面量 `config.get(`/`config[`，
 只看文本不看可达性 ⇒ **死模块里的读取足以让这条测试转绿**。
@@ -282,7 +306,7 @@ GET 出去的配置里对 `api_key` 做掩码回显（只留末 4 位），同�
 ## P3 — 死代码、测试盲区、文档漂移（改到附近时顺手处理）
 
 ### 30. 死代码（grep 确认零调用者）
-- `ollama_utils.py` 整模块、`translate_local.py` 整模块（见 P1-7/8）
+- ~~`ollama_utils.py` 整模块、`translate_local.py` 整模块~~ ✅已删（第 4 轮，随本地后端下线；见 P1-7/8）
 - `step1_generate_prompt.py:100 generate_prompt_legacy`
 - `translate_online.py:463 _time_to_seconds` —— 这是**第 4 份**时间转换实现，AGENTS.md 只登记了 3 份
 - `database.py:163 delete_crop` ⇒ 删任务不级联删 crops 行（`history.py:15-25` 只删目录），孤儿记录
@@ -325,9 +349,14 @@ GET 出去的配置里对 `api_key` 做掩码回显（只留末 4 位），同�
 - `readme.md:50` "Python 3.9+" 与 `:59` "Python 3.10+" 自相矛盾；代码实际需 3.10+（`models.py:25` 的 `X | None`）
 - `readme.md:49` "前端：单文件 HTML" vs 实际 index + 4 template + 5 js + 7 css
 - `readme.md:51` 依赖清单漏 `stable-ts`（`step2_whisper.py:3` import 的是 `stable_whisper`，不是 faster-whisper）、`litellm`、`deepfilternet`、`accelerate`；
-  把 `transformers` 标"可选"，但 `step3:6` 无条件 import `translate_local`、后者 `:16-17` 无条件 import torch/transformers ⇒ 实为必装
-- `product-contracts.md:128` 自己写着"配置写入"契约尚未成文 ⇒ 设置页保存语义（全量/增量、422 处理、GET 失败降级）无文档、无测试
-- `api/task.py:7` 路由是 `/api/task/{id}` 单数，其余都是 `/api/tasks/...`；`api/config.py:112` 与 `crop.py:85,97` 用 Pydantic v2 已弃用的 `.dict()`
+  ~~把 `transformers` 标"可选"但实为必装~~ ✅已改（第 4 轮：`translate_local` 已删，`step3` 不再无条件 import 它，
+  readme 核心依赖同步去掉 transformers）
+- ~~`product-contracts.md:128` "配置写入"契约尚未成文~~ ⚠️**测试已补、文档仍缺**：
+  第 3 轮落了 `tests/test_config_secrets.py`（掩码回显 / 掩码不可回写 / 未知段名 422 / 清空 fallbacks 仍生效），
+  但 `docs/product-contracts.md` 里仍然没有"配置写入"这一节。当前行为（GET 掩码、POST 提交掩码即保留原值、
+  加载失败禁止保存）**只存在于代码与测试里**，应当补成契约条目。
+- `api/task.py:7` 路由是 `/api/task/{id}` 单数，其余都是 `/api/tasks/...`；
+  ~~`api/config.py:112` 用 Pydantic v2 已弃用的 `.dict()`~~ ✅已换 `model_dump()`（第 3 轮）；`crop.py:85,97` 两处**仍未换**
 
 ### 35. 已跟踪文件里的杂项 `核对`
 根目录 `.DS_Store`（10KB）**已被 git 跟踪**——`.gitignore` 对已跟踪文件无效。`config.json` 确认未跟踪，工作树干净。
@@ -343,6 +372,13 @@ GET 出去的配置里对 `api_key` 做掩码回显（只留末 4 位），同�
 默认就指向 `./tasks.db`；再调一次 `init_db()` 就会**静默迁移开发库**。
 验证脚本靠"设环境变量在前、import 在后"的顺序来自保，这个顺序一旦写反就无声失效（aiosqlite 不会报错）。
 建议方向：给 `init_db()` 加一个"仅测试显式调用"的守卫，或在打印里回显实际使用的 DB 路径，让人看得见。
+
+### 39. `requirements.txt` 里的重依赖可能已不再必需 `核对`（未修，需实测后再决定）
+第 4 轮删掉 `translate_local.py` 后，`transformers` 与 `accelerate` 在本项目代码里已无直接 import，
+`torch` 也只剩 `stable-ts` / `deepfilternet` 的传递需要。但**没有实测过"不装这三个包流水线是否仍能跑通"**，
+而 AGENTS.md 明确写着"依赖里有 torch 和模型权重"是这个项目的既有事实。
+所以本轮**刻意未动 `requirements.txt`**：卸载/降级依赖属难以回退的动作，要等你同意并在一个干净环境里验证过再做。
+建议方向：先在新 venv 里只装精简后的依赖跑一个真实视频，成功再改清单；失败则记下是哪个包被谁需要。
 
 ---
 
@@ -373,10 +409,9 @@ GET 出去的配置里对 `api_key` 做掩码回显（只留末 4 位），同�
 4. ~~**配置读写收口一批**：P1-10 + P1-38 密钥掩码 + `ConfigUpdate` 缺 `extra="forbid"`~~ ✅ 第 3 轮已完成
    （三者同在 `useConfig.js` ↔ `api/config.py` ↔ `ConfigManager._deep_merge` 一条线上；掩码与"不覆写"必须同轮落地）。
    该线**剩余未做**：无鉴权、`tasks.task_config` 里存了整份含密钥的配置快照（见 P1-38）。
-5. **需要你先决策，别当纯 bug 改**：P1-7 / P1-8（`translate_backend` 被硬覆写、`ollama` 整段零消费者、
-   `local_translation` 不可达）。两条路：**(a) 整段删掉**（连同 `ollama_utils.py`、`translate_local.py`、
-   设置页两个不可用选项、readme 的方案 B/C）；**(b) 真把本地后端接回来**（要重新设计分支与配置校验）。
-   选 (a) 是清扫，选 (b) 是加功能——取决于你现在还用不用本地模型翻译。
+5. ~~**P1-7 / P1-8**：`translate_backend` 硬覆写、`ollama` 整段零消费者、`local_translation` 不可达~~ ✅ 第 4 轮已完成
+   （你选了"整段删掉"：删 2 个模块 + 3 个配置段 + 设置页两处 UI + readme 方案 B/C）。
+   衍生出 **39**（`requirements.txt` 里的 torch/transformers/accelerate 是否可精简）——需实测，未动。
 6. **P0-3 未翻译混入 + P2-22 失败信息** —— 一起改最划算：兜底行打个 `untranslated_lines` 标记进 meta 与 error_message，前端展示出来。
 7. **P0-5 子进程 + P2-21 取消粒度** —— 统一 ffmpeg 调用的 timeout / stdin / wait 三件套，顺带把检查点补进 `hierarchical_analyze`。
 8. **P0-6 清理器** —— 先把判据从"按 mtime 删源视频"改成"只删终态任务且非排队中"，再接进 lifespan。

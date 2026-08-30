@@ -13,19 +13,6 @@ class FeaturesConfig(BaseModel):
     enable_tags: bool = False
     enable_denoise: bool = False  # 声学人声净化前处理开关
 
-class OllamaModelConfig(BaseModel):
-    model: str
-    base_url: Optional[str] = None
-    num_ctx: Optional[int] = None
-    temperature: Optional[float] = None
-    max_tokens: Optional[int] = None
-    concurrency: Optional[int] = None
-
-class OllamaConfig(BaseModel):
-    translate: OllamaModelConfig
-    analysis: OllamaModelConfig
-    prompt_generation: OllamaModelConfig
-
 class WhisperConfig(BaseModel):
     model_dir: str
     device: str = "cpu"
@@ -50,10 +37,6 @@ class FontConfig(BaseModel):
 class FfmpegConfig(BaseModel):
     executable: str
     ffprobe: str
-
-class LocalTranslationConfig(BaseModel):
-    model_dir: str = ""
-    topic: str = ""
 
 class ApiFallbackItem(BaseModel):
     name: str = "备用API"
@@ -96,12 +79,9 @@ class ConfigUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     features: Optional[FeaturesConfig] = None
-    ollama: Optional[OllamaConfig] = None
     whisper: Optional[WhisperConfig] = None
     font: Optional[FontConfig] = None
     ffmpeg: Optional[FfmpegConfig] = None
-    translate_backend: Optional[str] = "ollama"
-    local_translation: Optional[LocalTranslationConfig] = None
     online_api: Optional[OnlineApiConfig] = None
     subtitle_reconstruction: Optional[SubtitleReconstructionConfig] = None
     logo_path: Optional[str] = None

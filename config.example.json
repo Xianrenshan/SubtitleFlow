@@ -7,37 +7,6 @@
     "enable_tags": false,
     "enable_denoise": false
   },
-  "translate_backend": "online_api",
-  "ollama": {
-    "translate": {
-      "model": "qwen2.5:14b",
-      "base_url": "http://localhost:11434",
-      "temperature": 0.1,
-      "num_ctx": 4096,
-      "max_tokens": 2048,
-      "concurrency": 1
-    },
-    "analysis": {
-      "model": "qwen2.5:14b",
-      "base_url": "http://localhost:11434",
-      "temperature": 0.2,
-      "num_ctx": 8192,
-      "max_tokens": 2048,
-      "concurrency": 1
-    },
-    "prompt_generation": {
-      "model": "qwen2.5:7b",
-      "base_url": "http://localhost:11434",
-      "temperature": 0.3,
-      "num_ctx": 4096,
-      "max_tokens": 1024,
-      "concurrency": 1
-    }
-  },
-  "local_translation": {
-    "model_dir": "D:/models/REPLACE-WITH-LOCAL-TRANSLATION-MODEL",
-    "topic": "Footballer tactical and technical analysis"
-  },
   "online_api": {
     "provider": "qwen",
     "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",

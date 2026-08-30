@@ -48,7 +48,7 @@
 
 - **前端**：单文件 HTML，Vue 3 + Element Plus（CDN 引入），不需构建。
 - **后端**：Python 3.9+，FastAPI + aiosqlite（SQLAlchemy 异步）。
-- **核心依赖**：faster-whisper, pysubs2, requests, transformers（可选）。
+- **核心依赖**：faster-whisper, pysubs2, requests。
 
 ---
 
@@ -64,10 +64,9 @@
    - 推荐模型：`faster-whisper-large-v3-turbo`
    - HuggingFace 地址：https://huggingface.co/Systran/faster-whisper-large-v3-turbo
    - 下载后将**整个目录**放到本地某个位置，比如 `D:/models/faster-whisper-large-v3-turbo`
-4. **翻译后端，三选一**（详见配置示例文件 `config.example.json`）：
-   - 方案 A：在线 API（推荐，速度最快，翻译质量最高）
-   - 方案 B：Ollama 本地部署（免费，但吃硬件，分析任务较慢）
-   - 方案 C：本地 Transformers 直接加载模型（免费，但吃硬件，分析任务较慢）
+4. **翻译用的在线 API**（OpenAI 兼容端点，任选一家：通义 / DeepSeek / SiliconFlow / 智谱 / Moonshot / OpenAI）：
+   - 需要一个 `base_url` + `api_key` + 模型名，配置示例见 `config.example.json`
+   - 本地翻译后端（Ollama、本地 Transformers）已于 2026-08 下线，代码中不再有对应实现
 
 ### 克隆项目并安装依赖
 

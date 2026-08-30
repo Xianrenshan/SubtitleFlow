@@ -7,16 +7,7 @@
     <div class="config-row"> <span>推荐标题</span> <div style="display: flex; align-items: center; gap: 10px;"> <span class="desc">自动生成 5 个吸引人的中文标题</span> <el-switch v-model="configForm.features.enable_titles" /> </div> </div>
   </div>
   <div class="config-card">
-    <h3>模型设置</h3>
-    <div class="config-row"><span>分析模型</span><el-input v-model="configForm.ollama.analysis.model" style="width: 200px;" /></div>
-    <div class="config-row"><span>分析温度</span><el-slider v-model="configForm.ollama.analysis.temperature" :min="0" :max="1" :step="0.05" show-input style="width: 200px;" /></div>
-    <div class="config-row"><span>翻译模型</span><el-input v-model="configForm.ollama.translate.model" style="width: 200px;" /></div>
-    <div class="config-row"><span>翻译温度</span><el-slider v-model="configForm.ollama.translate.temperature" :min="0" :max="1" :step="0.05" show-input style="width: 200px;" /></div>
-  </div>
-  <div class="config-card">
-    <h3>翻译后端</h3>
-    <div class="config-row"> <span>翻译方式</span> <el-select v-model="configForm.translate_backend" style="width: 200px;"> <el-option label="Ollama (本地模型)" value="ollama" /> <el-option label="本地 Transformers (HY-MT1.5)" value="local_transformers" /> <el-option label="在线 API (OpenAI 兼容)" value="online_api" /> </el-select> </div>
-    <template v-if="configForm.translate_backend === 'online_api'">
+    <h3>翻译 API</h3>
       <!-- 新增：厂商选择下拉菜单 -->
       <div class="config-row">
         <span>API 厂商</span>
@@ -59,9 +50,6 @@
         </div>
         <div v-if="!configForm.online_api.fallbacks || configForm.online_api.fallbacks.length === 0" style="font-size: 13px; color: var(--text-secondary); text-align: center; padding: 12px;"> 暂无备用 API，主 API 额度耗尽时任务将失败 </div>
       </div>
-    </template>
-    <div class="config-row" v-if="configForm.translate_backend === 'local_transformers'"><span>模型路径</span><el-input v-model="configForm.local_translation.model_dir" placeholder="E:\modelscope\..." style="width: 300px;" /></div>
-    <div class="config-row" v-if="configForm.translate_backend === 'local_transformers'"> <span>视频主题</span> <div style="display: flex; gap: 8px; align-items: center;"> <el-select v-model="topicPreset" @change="onTopicChange" style="width: 150px;"> <el-option label="无主题" value="" /> <el-option label="足球" value="football" /> <el-option label="F1赛车" value="f1" /> <el-option label="篮球" value="basketball" /> <el-option label="电竞" value="esports" /> <el-option label="自定义" value="custom" /> </el-select> <el-input v-if="topicPreset === 'custom'" v-model="configForm.local_translation.topic" placeholder="英文主题，如 football tactical analysis" style="width: 220px;" /> </div> </div>
   </div>
   <div class="config-card">
     <h3>字幕样式</h3>
