@@ -61,6 +61,45 @@ def test_registry_concurrent_requests():
         cancellation.unregister(tid)
 
 
+# ========== 进度写入的 expected_step 语义 ==========
+def test_stale_progress_write_is_dropped_and_loud():
+    """步骤匹配时照常写；步骤已前进则迟到的进度整条丢弃，并留下一行线索。
+
+    丢掉"进度条不动"头号嫌疑的静默性：不匹配是有意为之（不能把进度写进别的步骤），
+    但过去没有任何输出能指向这里。
+    """
+    async def scenario():
+        tid = new_id()
+        # status=processing：进度写入只发生在处理中，且不污染共享临时库上的队列断言
+        await create_task(tid, "x.mp4", original_filename="x.mp4", status="processing")
+        await update_task(tid, current_step="语音识别", step_progress=10)
+
+        # 仍在同一步骤：进度应落库
+        await update_task(tid, expected_step="语音识别", step_progress=50)
+        matched = await get_task(tid)
+
+        # 步骤已前进：迟到的进度必须被丢弃
+        await update_task(tid, expected_step="分析与翻译", step_progress=99)
+        return matched.step_progress, (await get_task(tid)).step_progress
+
+    matched_progress, final_progress = asyncio.run(scenario())
+    assert matched_progress == 50, "expected_step 命中时进度没写进去，测试本身失效"
+    assert final_progress == 50, "expected_step 不匹配却仍把进度写进去了，会污染其他步骤"
+
+
+def test_stale_progress_write_prints_hint(capsys):
+    async def scenario():
+        tid = new_id()
+        # status=processing：进度写入只发生在处理中，且不污染共享临时库上的队列断言
+        await create_task(tid, "x.mp4", original_filename="x.mp4", status="processing")
+        await update_task(tid, current_step="语音识别", step_progress=10)
+        await update_task(tid, expected_step="分析与翻译", step_progress=99)
+
+    asyncio.run(scenario())
+    out = capsys.readouterr().out
+    assert "进度更新丢弃" in out, "空更新静默无声，排错时不会有任何线索指向 expected_step"
+
+
 # ========== runner 检查点 ==========
 def test_runner_stops_when_task_cancelled_in_db(tmp_path, monkeypatch):
     """DB 状态为 cancelled（含行已被删除）时，流水线必须在第一个检查点止步。"""

@@ -60,6 +60,10 @@ async def run_pipeline(video_path: Path, config: dict, progress_callback: Callab
                     await heartbeat_task
                 except asyncio.CancelledError:
                     pass
+                except Exception as e:
+                    # 心跳自身的异常绝不能从 finally 冒出去，
+                    # 否则会盖掉流水线真正的失败原因。
+                    print(f"[runner] ⚠️ 心跳协程异常退出: {type(e).__name__}: {e}")
 
         def make_sync_updater(step_name: str):
             import time

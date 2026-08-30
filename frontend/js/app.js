@@ -151,7 +151,7 @@ const app = window.Vue.createApp({
                         startElapsedTimer(startTs);
                     }
                 }
-            } else if (newTask.status === 'success' || newTask.status === 'failed') {
+            } else if (newTask.status === 'success' || newTask.status === 'failed' || newTask.status === 'cancelled') {
                 stopElapsedTimer();
                 // 如果还有 step_elapsed_sec，保留显示
                 if (newTask.step_elapsed_sec) {

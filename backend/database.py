@@ -69,8 +69,12 @@ async def update_task(task_id: str, expected_step: str = None, **kwargs) -> None
         if expected_step is not None:
             stmt = stmt.where(TaskDB.current_step == expected_step)
         stmt = stmt.values(**kwargs)
-        await session.execute(stmt)
+        result = await session.execute(stmt)
         await session.commit()
+        if expected_step is not None and result.rowcount == 0:
+            # 步骤已变，这次进度写入被丢弃：不打印的话"进度条不动"将毫无线索
+            print(f"[db] ⚠️ 进度更新丢弃: task={task_id[:8]} 期望步骤='{expected_step}' "
+                  f"已不是当前步骤 (keys={list(kwargs)})")
 
 async def delete_old_tasks(hours: int) -> int:
     from datetime import datetime, timedelta
