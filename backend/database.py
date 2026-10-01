@@ -16,6 +16,8 @@ async def init_db():
         for col_sql in (
             "ALTER TABLE tasks ADD COLUMN file_size INTEGER",
             "ALTER TABLE tasks ADD COLUMN batch_id VARCHAR",
+            "ALTER TABLE tasks ADD COLUMN phase VARCHAR",
+            "ALTER TABLE tasks ADD COLUMN run_group_id VARCHAR",
         ):
             try:
                 await conn.execute(text(col_sql))
@@ -116,21 +118,25 @@ async def cancel_task(task_id: str) -> bool:
         return result.rowcount > 0
 
 
-async def get_all_tasks(status: str = None, page: int = 1, page_size: int = 20, search: str = None, batch_id: str = None):
+async def get_all_tasks(status: str = None, page: int = 1, page_size: int = 20, search: str = None,
+                        batch_id: str = None, run_group_id: str = None):
     async with AsyncSessionLocal() as session:
         stmt = select(TaskDB).order_by(TaskDB.created_at.desc())
-        
+
         if status:
             statuses = [s.strip() for s in status.split(",") if s.strip()]
             if statuses:
                 stmt = stmt.where(TaskDB.status.in_(statuses))
-                
+
         if search:
             stmt = stmt.where(TaskDB.original_filename.like(f"%{search}%"))
 
         if batch_id:
             stmt = stmt.where(TaskDB.batch_id == batch_id)
-            
+
+        if run_group_id:
+            stmt = stmt.where(TaskDB.run_group_id == run_group_id)
+
         count_stmt = select(func.count()).select_from(TaskDB)
         if stmt.whereclause is not None:
             count_stmt = count_stmt.where(stmt.whereclause)

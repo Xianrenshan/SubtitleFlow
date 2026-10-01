@@ -15,6 +15,10 @@ class TaskStatus(str, Enum):
     SUCCESS = "success"
     FAILED = "failed"
     CANCELLED = "cancelled"
+    # 休眠态：没在跑，可被派活（见 docs/product-contracts.md「状态机」）
+    UPLOADED = "uploaded"
+    ASR_DONE = "asr_done"
+    TRANSLATED = "translated"
 
 
 class TaskDB(Base):
@@ -40,6 +44,8 @@ class TaskDB(Base):
     original_filename = Column(String, nullable=True)
     file_size = Column(Integer, nullable=True)  # 🆕 文件大小（字节）
     batch_id = Column(String, nullable=True)  # 🆕 批次标识：同一次提交的任务共享，供刷新后还原完整批次
+    phase = Column(String, default="full")  # 🆕 本次要跑的阶段：asr / translate / burn / full，缺省（含 NULL 历史行）即 full
+    run_group_id = Column(String, nullable=True)  # 🆕 执行组号：入队时写，自动模式=batch_id，派活=新 uuid，供刷新还原整组
 
 
 class TaskResponse(BaseModel):
@@ -53,6 +59,12 @@ class TaskResponse(BaseModel):
     step_elapsed_sec: float | None = None
     eta_sec: float | None = None
     step_started_at: datetime | None = None
+    phase: str | None = None
+    run_group_id: str | None = None
+    output_video_path: str | None = None
+    output_zh_srt: str | None = None
+    output_en_srt: str | None = None
+    output_meta: str | None = None
 
     class Config:
         from_attributes = True
