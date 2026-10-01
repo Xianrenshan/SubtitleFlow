@@ -26,8 +26,18 @@
     <div class="upload-progress-bar" v-if="uploading && uploadChunkProgress.total > 0">
       <el-progress :percentage="Math.round((uploadChunkProgress.uploaded / uploadChunkProgress.total) * 100)" :stroke-width="8" :format="() => '上传分片 ' + uploadChunkProgress.uploaded + '/' + uploadChunkProgress.total" />
     </div>
+    <!-- 上传模式：自动处理（默认，现状）/ 仅上传（落库休眠，等历史页派活） -->
+    <div style="margin-top: 20px; text-align: center;">
+      <el-radio-group v-model="uploadMode">
+        <el-radio-button value="auto">上传并自动处理</el-radio-button>
+        <el-radio-button value="upload_only">仅上传</el-radio-button>
+      </el-radio-group>
+      <div v-if="uploadMode === 'upload_only'" style="font-size: 12px; color: var(--text-secondary); margin-top: 8px;">
+        仅上传不会启动处理：完成后文件躺在「任务历史」，勾选后可派「识别 / 翻译 / 压制 / 完整流程」
+      </div>
+    </div>
     <el-button class="action-btn" :disabled="selectedFiles.length === 0 || uploading" @click="uploadVideo" style="margin-top: 20px;">
-      {{ uploading ? '上传中...' : '开始处理' }}
+      {{ uploading ? '上传中...' : (uploadMode === 'upload_only' ? '仅上传' : '开始处理') }}
     </el-button>
     <!-- 续传提示 -->
     <div v-if="pendingUploads.length > 0 && selectedFiles.length === 0 && !uploading" style="margin-top: 16px; text-align: center;">
@@ -62,7 +72,7 @@
               <div class="progress-center">
                 <div class="progress-percent">{{ Math.round(task.step_progress || 0) }}%</div>
                 <div class="progress-step-name">{{ task.current_step || '准备中' }}</div>
-                <div v-if="skippedWhisper" style="font-size: 12px; color: var(--success); margin-top: 4px;">⚡ 检测到外部字幕，已跳过语音识别</div>
+                <div v-if="skippedWhisper" style="font-size: 12px; color: var(--success); margin-top: 4px;">已沿用已有字幕，跳过语音识别</div>
               </div>
             </template>
           </el-progress>
@@ -106,6 +116,21 @@
       </div>
       <div style="text-align: center;">
         <el-button @click="resetMain" type="info" text>处理另一个视频</el-button>
+      </div>
+    </div>
+
+    <!-- 阶段完成（休眠）：分阶段派活跑完落位，等用户派下一阶段，不得空白 -->
+    <div v-if="task.status === 'asr_done' || task.status === 'translated'">
+      <div style="text-align: center; padding: 20px 0;">
+        <div style="font-size: 48px;">✅</div>
+        <h2 style="margin: 10px 0; color: var(--success);">
+          {{ task.status === 'asr_done' ? '本组识别完成' : '本组翻译完成' }}
+        </h2>
+        <p style="color: var(--text-secondary);">请在「任务历史」勾选本组任务后派下一阶段</p>
+      </div>
+      <div style="text-align: center;">
+        <el-button @click="activeTab = 'history'" type="primary">去历史页派下一阶段</el-button>
+        <el-button @click="resetMain" type="info" text>处理新视频</el-button>
       </div>
     </div>
 
@@ -156,7 +181,7 @@
         <span style="font-weight: 500;">{{ idx+1 }}. {{ t.filename }}</span>
         <div style="display: flex; align-items: center; gap: 8px;">
           <el-tag :type="t.status === 'success' ? 'success' : t.status === 'failed' ? 'danger' : (t.status === 'processing' || t.status === 'uploading') ? 'warning' : 'info'" size="small">
-            {{ t.status === 'pending' ? '等待中' : t.status === 'processing' ? '处理中' : t.status === 'uploading' ? '上传中' : t.status === 'success' ? '已完成' : t.status === 'cancelled' ? '已取消' : '已终止' }}
+            {{ t.status === 'pending' ? '等待中' : t.status === 'processing' ? '处理中' : t.status === 'uploading' ? '上传中' : t.status === 'success' ? '已完成' : t.status === 'cancelled' ? '已取消' : t.status === 'uploaded' ? '已上传' : t.status === 'asr_done' ? '识别完成' : t.status === 'translated' ? '翻译完成' : '已终止' }}
           </el-tag>
           <el-popconfirm v-if="t.status === 'uploading' || t.status === 'pending' || t.status === 'processing'" title="确定停止该任务？" @confirm="stopBatchTask(t.task_id)">
             <template #reference><el-button size="small" type="danger" plain>停止</el-button></template>

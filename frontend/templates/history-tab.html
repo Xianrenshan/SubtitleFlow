@@ -9,7 +9,7 @@
     <div v-for="item in filteredHistoryTasks" :key="item.task_id" class="history-card">
       <div class="card-header">
         <div class="card-filename" :title="item.original_filename"> {{ item.original_filename || item.task_id }} </div>
-        <div class="card-status"> <el-tag :type="item.status === 'success' ? 'success' : item.status === 'failed' ? 'danger' : item.status === 'cancelled' ? 'info' : 'warning'" size="small" effect="dark"> {{ item.status === 'success' ? '成功' : item.status === 'failed' ? '失败' : item.status === 'cancelled' ? '已取消' : item.status === 'pending' ? '准备中' : item.status === 'uploading' ? '上传中' : '处理中' }} </el-tag> </div>
+        <div class="card-status"> <el-tag :type="item.status === 'success' || item.status === 'asr_done' || item.status === 'translated' ? 'success' : item.status === 'failed' ? 'danger' : (item.status === 'cancelled' || item.status === 'uploaded') ? 'info' : 'warning'" size="small" effect="dark"> {{ item.status === 'success' ? '成功' : item.status === 'failed' ? '失败' : item.status === 'cancelled' ? '已取消' : item.status === 'pending' ? '准备中' : item.status === 'uploading' ? '上传中' : item.status === 'uploaded' ? '已上传' : item.status === 'asr_done' ? '识别完成' : item.status === 'translated' ? '翻译完成' : '处理中' }} </el-tag> </div>
       </div>
       <div class="card-meta"> <span>{{ formatDate(item.created_at) }}</span> <span v-if="item.file_size">{{ formatFileSize(item.file_size) }}</span> </div>
       <div class="card-actions">

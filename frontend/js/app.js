@@ -10,6 +10,10 @@ import { useCrop } from './modules/useCrop.js';
 
 const { ref, reactive, onMounted, onUnmounted, defineAsyncComponent, provide, inject, watch, computed } = window.Vue;
 
+// 活跃三态：判断"还在跑"只看它，休眠态（uploaded/asr_done/translated）与终态一并视为已落位
+// （契约 docs/product-contracts.md「前端展示约定」——不得枚举终态清单）
+const ACTIVE_STATUSES = ['uploading', 'pending', 'processing'];
+
 /* ==================== 1. 动态读取外部 HTML 的组件声明 ==================== */
 
 const UploadTab = defineAsyncComponent(async () => {
@@ -101,7 +105,7 @@ const app = window.Vue.createApp({
                     s.completed = (i < idx);
                 });
             }
-            if (!current || current === '完成' || current === '全部完成') {
+            if (!current || current === '完成' || current === '全部完成' || current === '阶段完成') {
                 steps.forEach(s => { s.active = false; s.completed = true; });
             }
         };
@@ -143,15 +147,15 @@ const app = window.Vue.createApp({
             // 更新 ETA
             etaSec.value = newTask.eta_sec ?? null;
 
-            // 更新计时器
-            if (newTask.status === 'processing' || newTask.status === 'pending') {
+            // 更新计时器：活跃态在跑则随 step_started_at 走表；落位（休眠/终态）即停表
+            if (ACTIVE_STATUSES.includes(newTask.status)) {
                 if (newTask.step_started_at) {
                     const startTs = new Date(newTask.step_started_at + 'Z').getTime();
                     if (!isNaN(startTs)) {
                         startElapsedTimer(startTs);
                     }
                 }
-            } else if (newTask.status === 'success' || newTask.status === 'failed' || newTask.status === 'cancelled') {
+            } else {
                 stopElapsedTimer();
                 // 如果还有 step_elapsed_sec，保留显示
                 if (newTask.step_elapsed_sec) {
@@ -202,6 +206,54 @@ const app = window.Vue.createApp({
 
         const { fetchHistory } = historyModule;
 
+        /* ========== 阶段派活装配（历史页工具栏 → 处理中心大卡） ==========
+           useHistory 与 useUpload 无共享实例，接线必须落在 app.js 装配层 */
+        const DISPATCH_REASON_TEXT = {
+            active: '正在处理中，不可派活',
+            no_source: '源视频文件缺失',
+            no_transcript: '尚未识别（请先派「识别」）',
+            no_translation: '尚未翻译（请先派「翻译」）',
+            not_found: '任务不存在',
+        };
+        const describeRejected = (rejected) => (rejected || [])
+            .map(r => (r.filename || (r.task_id || '').slice(0, 8)) + ' ' + (DISPATCH_REASON_TEXT[r.reason] || r.reason))
+            .join('；');
+
+        const dispatchAndFocus = async (taskIds, stage) => {
+            try {
+                const res = await fetch('/api/tasks/dispatch', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ task_ids: taskIds, stage })
+                });
+                const data = await res.json();
+                if (!res.ok) {
+                    window.ElementPlus.ElMessage.error(data.detail || '派活失败');
+                    return;
+                }
+                const dispatched = data.dispatched || [];
+                const rejected = data.rejected || [];
+                if (dispatched.length > 0) {
+                    // 凭执行组号拉回整组（含已结束成员，N 不缩水），切主页复用现有大卡进度 UI
+                    task.value = null;
+                    await uploadModule.loadRunGroup(data.run_group_id);
+                    activeTab.value = 'main';
+                }
+                if (dispatched.length > 0 && rejected.length === 0) {
+                    window.ElementPlus.ElMessage.success('已派活 ' + dispatched.length + ' 个任务');
+                } else if (dispatched.length > 0) {
+                    window.ElementPlus.ElMessage.warning(
+                        '已派活 ' + dispatched.length + ' 个；' + rejected.length + ' 个被拒绝：'
+                        + describeRejected(rejected));
+                } else {
+                    window.ElementPlus.ElMessage.error('没有任务被派活：' + describeRejected(rejected));
+                }
+                fetchHistory();
+            } catch (e) {
+                window.ElementPlus.ElMessage.error('派活失败: ' + e.message);
+            }
+        };
+
         // 停留在历史标签时定时刷新列表，切走即停
         let historyTimer = null;
         watch(activeTab, (tab) => {
@@ -223,6 +275,7 @@ const app = window.Vue.createApp({
             steps,
             skippedWhisper,
             resetMain,
+            dispatchAndFocus,
             formatTime,
             formatFileSize,
             formatDate,
