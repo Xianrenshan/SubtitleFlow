@@ -1,5 +1,4 @@
 import asyncio
-import re
 import json
 import shutil
 from pathlib import Path
@@ -7,21 +6,17 @@ from typing import Callable, Awaitable, Dict
 
 from backend.config import PROJECT_ROOT
 from backend.pipeline import step1_generate_prompt, step2_whisper, step3_analyze_and_translate, step4_burn_subtitles, subtitle_reconstruction
+from backend.pipeline.artifacts import artifact_paths
 from backend.database import update_task, get_task
 from backend.pipeline.heartbeat import heartbeat_updater
 from backend.cancellation import PipelineCancelled, is_cancelled, register, unregister
 
-async def run_pipeline(video_path: Path, config: dict, progress_callback: Callable[[str, int, float, float], Awaitable[None]]) -> Dict[str, str]:
+async def run_pipeline(video_path: Path, config: dict, progress_callback: Callable[[str, int, float, float], Awaitable[None]],
+                       stop_after: str | None = None) -> Dict[str, str]:
+    """按阶段跑流水线。stop_after="asr"/"translate" 时在对应阶段完成后提前收尾
+    （返回 dict 附 stage_completed），None/"burn"/"full" 跑完全程。"""
     task_id = video_path.stem
-    
     original_filename = config.get("original_filename", video_path.name)
-    safe_stem = Path(original_filename).stem
-    safe_stem = re.sub(r'[\\/:*?"<>|]', '_', safe_stem)
-    max_len = 50
-    if len(safe_stem) > max_len:
-        safe_stem = safe_stem[:max_len]
-    safe_base_name = safe_stem
-    config["safe_base_name"] = safe_base_name
 
     register(task_id)
     cancel_check = lambda: is_cancelled(task_id)
@@ -42,12 +37,15 @@ async def run_pipeline(video_path: Path, config: dict, progress_callback: Callab
         features = config.get("features", {})
         loop = asyncio.get_running_loop()
 
-        # 预计算所有中间文件路径
-        en_srt_path = output_dir / f"{safe_base_name}.srt"
-        en_txt_path = output_dir / f"{safe_base_name}.txt"
-        words_json_path = output_dir / f"{safe_base_name}_words.json"
-        zh_srt_path = output_dir / f"{safe_base_name}_zh.srt"
-        meta_path = output_dir / f"{safe_base_name}_meta.json"
+        # 预计算所有中间文件路径（命名逻辑收口在 artifacts.py，与派活 API 共用）
+        paths = artifact_paths(task_id, original_filename, PROJECT_ROOT)
+        safe_base_name = paths["base"]
+        config["safe_base_name"] = safe_base_name
+        en_srt_path = paths["en_srt"]
+        en_txt_path = paths["en_txt"]
+        words_json_path = paths["words_json"]
+        zh_srt_path = paths["zh_srt"]
+        meta_path = paths["meta"]
 
         # 中间文件存在性检测
         skip_step1_2 = en_srt_path.exists() and en_srt_path.stat().st_size > 0
@@ -131,6 +129,14 @@ async def run_pipeline(video_path: Path, config: dict, progress_callback: Callab
 
         # ========== Step 3: 分析与翻译 ==========
         await _raise_if_cancelled("翻译步骤前")
+        # 识别阶段产物即时写库：识别一完成英字幕就可查可下，中途失败不丢已完成阶段。
+        # 注意必须放在取消检查点之后：转写期间被停止的任务要在这里止步（保持 cancelled），
+        # 绝不能以 stage_completed 的名义被写成正产完成（停止即止损）。
+        await update_task(task_id, output_en_srt=str(en_srt_path))
+        if stop_after == "asr":
+            await progress_callback("阶段完成", 100, 0, None, force=True)
+            return {"output_en_srt": str(en_srt_path), "stage_completed": "asr"}
+
         if skip_step3:
             print(f"[runner] 检测到已有中文字幕，跳过翻译步骤")
             await set_step_started("分析与翻译")
@@ -159,6 +165,13 @@ async def run_pipeline(video_path: Path, config: dict, progress_callback: Callab
 
         # ========== Step 4: 压制字幕 ==========
         await _raise_if_cancelled("压制步骤前")
+        # 翻译阶段产物即时写库；若只派了翻译，到此收尾（同理必须在取消检查点之后）
+        await update_task(task_id, output_zh_srt=str(zh_srt_path), output_meta=str(meta_path))
+        if stop_after == "translate":
+            await progress_callback("阶段完成", 100, 0, None, force=True)
+            return {"output_en_srt": str(en_srt_path), "output_zh_srt": str(zh_srt_path),
+                    "output_meta": str(meta_path), "stage_completed": "translate"}
+
         old_ass = output_dir / "temp_bilingual.ass"
         if old_ass.exists():
             try: old_ass.unlink()
@@ -184,6 +197,7 @@ async def run_pipeline(video_path: Path, config: dict, progress_callback: Callab
             "output_zh_srt": str(zh_srt_path),
             "output_en_srt": str(en_srt_path),
             "output_meta": str(meta_path),
+            "stage_completed": None,
         }
     finally:
         unregister(task_id)
