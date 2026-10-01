@@ -179,3 +179,79 @@ def test_cancel_during_asr_does_not_report_stage_done(tmp_path, monkeypatch, fak
     row = asyncio.run(scenario())
     assert calls == ["step1", "step2"], "转写不可打断，但跑完必须止步"
     assert row.status == "cancelled" and row.current_step == "已取消", "取消状态不得被阶段完成覆盖"
+
+
+# ========== 任务层：phase → stop_after → 终态映射 ==========
+def _start_pipeline_with_phase(monkeypatch, phase_value, outputs, *, pre_artifacts=True):
+    """跑一遍 start_pipeline（run_pipeline 打假），返回 (fake 收到的 stop_after, 任务行)。"""
+    from backend import tasks
+
+    tid = new_id()
+
+    async def scenario():
+        await create_task(tid, f"uploads/{tid}.mp4", original_filename="demo.mp4",
+                          status="processing")
+        # 预置"下游旧产物"字段 + phase：用于断言阶段跑不清下游、stop_after 映射正确
+        await update_task(tid, phase=phase_value,
+                          output_zh_srt="output/old/demo_zh.srt",
+                          output_video_path="output/old/demo_subtitled.mp4")
+        seen = {}
+
+        async def fake_run_pipeline(video_path, config, callback, stop_after=None):
+            seen["stop_after"] = stop_after
+            return outputs
+
+        monkeypatch.setattr(tasks, "run_pipeline", fake_run_pipeline)
+        await tasks.start_pipeline(tid, Path(f"uploads/{tid}.mp4"))
+        return seen, await get_task(tid)
+
+    seen, row = asyncio.run(scenario())
+    return seen["stop_after"], row
+
+
+def test_start_pipeline_phase_asr_lands_asr_done(monkeypatch):
+    stop_after, row = _start_pipeline_with_phase(
+        monkeypatch, "asr", {"output_en_srt": "output/new/demo.srt", "stage_completed": "asr"})
+
+    assert stop_after == "asr", "phase=asr 应映射为 stop_after=asr"
+    assert row.status == "asr_done" and row.current_step == "识别完成"
+    assert row.progress == 100
+    assert row.output_en_srt == "output/new/demo.srt"
+    assert row.output_zh_srt == "output/old/demo_zh.srt", "识别跑不得清翻译产物（不清下游）"
+    assert row.output_video_path == "output/old/demo_subtitled.mp4", "识别跑不得清成品视频字段"
+
+
+def test_start_pipeline_phase_translate_lands_translated(monkeypatch):
+    stop_after, row = _start_pipeline_with_phase(
+        monkeypatch, "translate",
+        {"output_en_srt": "output/new/demo.srt", "output_zh_srt": "output/new/demo_zh.srt",
+         "output_meta": "output/new/demo_meta.json", "stage_completed": "translate"})
+
+    assert stop_after == "translate"
+    assert row.status == "translated" and row.current_step == "翻译完成"
+    assert row.output_zh_srt == "output/new/demo_zh.srt"
+    assert row.output_video_path == "output/old/demo_subtitled.mp4", "翻译跑不得清成品视频字段"
+
+
+def test_start_pipeline_phase_full_and_legacy_null_land_success(monkeypatch):
+    for phase_value in ("full", None):
+        stop_after, row = _start_pipeline_with_phase(
+            monkeypatch, phase_value,
+            {"output_video_path": "output/new/v.mp4", "output_zh_srt": "output/new/zh.srt",
+             "output_en_srt": "output/new/en.srt", "output_meta": "output/new/meta.json",
+             "stage_completed": None})
+
+        assert stop_after is None, f"phase={phase_value} 应跑全程"
+        assert row.status == "success" and row.current_step == "完成"
+        assert row.output_video_path == "output/new/v.mp4"
+
+
+def test_start_pipeline_phase_burn_lands_success(monkeypatch):
+    stop_after, row = _start_pipeline_with_phase(
+        monkeypatch, "burn",
+        {"output_video_path": "output/new/v.mp4", "output_zh_srt": "output/new/zh.srt",
+         "output_en_srt": "output/new/en.srt", "output_meta": "output/new/meta.json",
+         "stage_completed": None})
+
+    assert stop_after is None, "phase=burn 跑全程（压制本就是最后一段）"
+    assert row.status == "success" and row.current_step == "完成"

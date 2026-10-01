@@ -231,7 +231,7 @@ def test_start_pipeline_keeps_cancelled_status(monkeypatch):
     async def scenario():
         await create_task(tid, str(Path("uploads") / f"{tid}.mp4"))
 
-        async def fake_run_pipeline(video_path, config, callback):
+        async def fake_run_pipeline(video_path, config, callback, stop_after=None):
             # 模拟停止接口：先落库，再被检查点打断
             await update_task(tid, status="cancelled", current_step="已取消")
             raise PipelineCancelled("测试取消")

@@ -14,7 +14,21 @@ _consumer_running = True  # 可控制停止
 async def start_pipeline(task_id: str, video_path: Path):
     # 从数据库拿回原始文件名
     task_db = await get_task(task_id)
-    
+
+    # 阶段派活：按任务行上的 phase 决定跑到哪与落在哪个终态。
+    # phase 缺省（历史行 NULL）按 full 解释；burn 映射为"跑全程"，只影响终态文案归属。
+    phase = (task_db.phase if task_db else None) or "full"
+    stop_after = {"asr": "asr", "translate": "translate"}.get(phase)
+    stage_run = phase in ("asr", "translate", "burn")
+    # 阶段跑不动下游产物字段：旧文件仍在、仍可下载（契约「阶段派活·不清下游」）；
+    # 完整流程照旧在开头清空，避免上一轮旧路径残留误导。
+    artifact_reset = {} if stage_run else {
+        "output_video_path": None,
+        "output_zh_srt": None,
+        "output_en_srt": None,
+        "output_meta": None,
+    }
+
     # 始终读取当前最新全局配置
     current_config = config_manager.get_all()
     if task_db and task_db.original_filename:
@@ -33,19 +47,16 @@ async def start_pipeline(task_id: str, video_path: Path):
             step_elapsed_sec=None,
             eta_sec=None,
             step_started_at=datetime.utcnow(),
-            output_video_path=None,
-            output_zh_srt=None,
-            output_en_srt=None,
-            output_meta=None,
+            **artifact_reset,
         )
-        
+
         original_video_path = video_path
         mp4_path = video_path.with_suffix(".mp4")
-        
+
         success, error_msg, method = await _convert_to_mp4(
             original_video_path, mp4_path, current_config
         )
-        
+
         if success:
             print(f"[tasks] ✅ 格式转换成功（方式: {method}）")
             await update_task(task_id, input_video_path=str(mp4_path))
@@ -58,7 +69,7 @@ async def start_pipeline(task_id: str, video_path: Path):
                 print(f"[tasks] 删除原始视频文件失败: {e}")
         else:
             await update_task(
-                task_id, status="failed", 
+                task_id, status="failed",
                 error_message=f"视频格式转换失败: {error_msg}"
             )
             return
@@ -74,10 +85,7 @@ async def start_pipeline(task_id: str, video_path: Path):
             step_elapsed_sec=None,
             eta_sec=None,
             step_started_at=None,
-            output_video_path=None,
-            output_zh_srt=None,
-            output_en_srt=None,
-            output_meta=None,
+            **artifact_reset,
         )
 
     async def progress_callback(step_name: str, step_progress: int, step_elapsed_sec: float = None, eta_sec: float = None, force: bool = False):
@@ -94,18 +102,28 @@ async def start_pipeline(task_id: str, video_path: Path):
         )
 
     try:
-        outputs = await run_pipeline(Path(video_path), current_config, progress_callback)
-        update_data = {
-            "status": "success",
-            "progress": 100,
-            "current_step": "完成",
+        outputs = await run_pipeline(Path(video_path), current_config, progress_callback, stop_after=stop_after)
+        # 阶段终态映射：识别→asr_done、翻译→translated，其余（full/burn）→ success
+        stage_terminal = {"asr": ("asr_done", "识别完成"), "translate": ("translated", "翻译完成")}
+        final_status, final_step = stage_terminal.get(phase, ("success", "完成"))
+        artifact_fields = {
             "output_video_path": outputs.get("output_video_path"),
             "output_zh_srt": outputs.get("output_zh_srt"),
             "output_en_srt": outputs.get("output_en_srt"),
             "output_meta": outputs.get("output_meta"),
-            "error_message": None
         }
-        await update_task(task_id, **update_data)
+        if stage_run:
+            # 阶段跑只写本次产出的字段：runner 提前收尾的返回值不含未跑阶段的产物，
+            # 不能拿 None 去覆盖下游旧产物的库字段。
+            artifact_fields = {k: v for k, v in artifact_fields.items() if v is not None}
+        await update_task(
+            task_id,
+            status=final_status,
+            progress=100,
+            current_step=final_step,
+            error_message=None,
+            **artifact_fields,
+        )
     except PipelineCancelled as e:
         # 取消请求已由 API 层置为 cancelled，这里只需干净止步：
         # 不覆盖状态，也不向上抛——否则会被消费者误当成失败连坐其他排队任务。
