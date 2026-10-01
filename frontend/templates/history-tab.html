@@ -1,19 +1,37 @@
 <div class="glass-card">
   <div class="history-toolbar">
-    <el-radio-group v-model="historyFilter.status" @change="fetchHistory" class="history-status-tabs" size="small"> <el-radio-button label="">全部</el-radio-button> <el-radio-button label="pending">准备中</el-radio-button> <el-radio-button label="processing">处理中</el-radio-button> <el-radio-button label="success">成功</el-radio-button> <el-radio-button label="failed">失败</el-radio-button> <el-radio-button label="cancelled">已取消</el-radio-button> </el-radio-group>
+    <el-radio-group v-model="historyFilter.status" @change="fetchHistory" class="history-status-tabs" size="small"> <el-radio-button label="">全部</el-radio-button> <el-radio-button label="pending">准备中</el-radio-button> <el-radio-button label="processing">处理中</el-radio-button> <el-radio-button label="uploaded">已上传</el-radio-button> <el-radio-button label="asr_done">识别完成</el-radio-button> <el-radio-button label="translated">翻译完成</el-radio-button> <el-radio-button label="success">成功</el-radio-button> <el-radio-button label="failed">失败</el-radio-button> <el-radio-button label="cancelled">已取消</el-radio-button> </el-radio-group>
     <el-input v-model="historyFilter.search" placeholder="搜索文件名..." clearable @input="onSearchInput" @clear="fetchHistory" class="history-search-input" />
     <el-button @click="fetchHistory" type="primary" plain>刷新</el-button>
+    <el-checkbox :model-value="isAllSelected" @change="toggleSelectAll" :disabled="historyTasks.length === 0">全选（活跃中不可选）</el-checkbox>
     <el-popconfirm title="确定清除所有已完成和失败的任务？" @confirm="cleanupCompleted"> <template #reference> <el-button type="danger" plain>一键清理</el-button> </template> </el-popconfirm>
+  </div>
+  <!-- 派活工具栏：勾选后出现；按钮文案标注联网需求，方便"拔网线挂机"编排 -->
+  <div v-if="selectedIds.length > 0" class="history-toolbar" style="border: 1px dashed var(--accent-cyan); border-radius: 8px; padding: 8px 12px; margin-bottom: 12px;">
+    <span style="font-size: 13px; color: var(--text-secondary);">已选 {{ selectedIds.length }} 个，派：</span>
+    <el-button size="small" type="primary" plain @click="dispatchAndFocus(selectedIds, 'asr')">🔍 识别 · 无需联网可挂机</el-button>
+    <el-button size="small" type="primary" plain @click="dispatchAndFocus(selectedIds, 'translate')">🌐 翻译 · 需联网</el-button>
+    <el-button size="small" type="primary" plain @click="dispatchAndFocus(selectedIds, 'burn')">🎬 压制 · 无需联网可挂机</el-button>
+    <el-button size="small" type="primary" @click="dispatchAndFocus(selectedIds, 'full')">⚡ 完整流程 · 自动衔接（翻译需联网）</el-button>
+    <el-button size="small" text @click="clearSelection">取消选择</el-button>
   </div>
   <div class="history-grid">
     <div v-for="item in filteredHistoryTasks" :key="item.task_id" class="history-card">
       <div class="card-header">
+        <el-checkbox :model-value="selectedIds.includes(item.task_id)" :disabled="isActiveStatus(item.status)" @change="(v) => toggleSelect(item, v)" />
         <div class="card-filename" :title="item.original_filename"> {{ item.original_filename || item.task_id }} </div>
         <div class="card-status"> <el-tag :type="item.status === 'success' || item.status === 'asr_done' || item.status === 'translated' ? 'success' : item.status === 'failed' ? 'danger' : (item.status === 'cancelled' || item.status === 'uploaded') ? 'info' : 'warning'" size="small" effect="dark"> {{ item.status === 'success' ? '成功' : item.status === 'failed' ? '失败' : item.status === 'cancelled' ? '已取消' : item.status === 'pending' ? '准备中' : item.status === 'uploading' ? '上传中' : item.status === 'uploaded' ? '已上传' : item.status === 'asr_done' ? '识别完成' : item.status === 'translated' ? '翻译完成' : '处理中' }} </el-tag> </div>
       </div>
       <div class="card-meta"> <span>{{ formatDate(item.created_at) }}</span> <span v-if="item.file_size">{{ formatFileSize(item.file_size) }}</span> </div>
       <div class="card-actions">
-        <template v-if="item.status === 'success'"> <el-button size="small" @click="downloadHistoryFile(item.task_id, 'video')" v-if="item.output_video_path">🎬 原版</el-button> <el-button size="small" @click="downloadHistoryFile(item.task_id, 'zh_srt')" v-if="item.output_zh_srt">🇨🇳 中字</el-button> <el-button size="small" @click="downloadHistoryFile(item.task_id, 'en_srt')" v-if="item.output_en_srt">🇬🇧 英字</el-button> <el-button size="small" @click="downloadHistoryFile(item.task_id, 'meta')" v-if="item.output_meta">📄 元数据</el-button> <el-button size="small" type="primary" plain @click="openCropDialog(item.task_id)">✂️ 裁剪</el-button> </template>
+        <!-- 下载与状态解耦（契约「产物下载与状态解耦」）：活跃态不显示；休眠/终态按产物路径逐个显示 -->
+        <template v-if="!isActiveStatus(item.status)">
+          <el-button size="small" @click="downloadHistoryFile(item.task_id, 'video')" v-if="item.output_video_path">🎬 原版</el-button>
+          <el-button size="small" @click="downloadHistoryFile(item.task_id, 'zh_srt')" v-if="item.output_zh_srt">🇨🇳 中字</el-button>
+          <el-button size="small" @click="downloadHistoryFile(item.task_id, 'en_srt')" v-if="item.output_en_srt">🇬🇧 英字</el-button>
+          <el-button size="small" @click="downloadHistoryFile(item.task_id, 'meta')" v-if="item.output_meta">📄 元数据</el-button>
+          <el-button size="small" type="primary" plain @click="openCropDialog(item.task_id)" v-if="item.status === 'success'">✂️ 裁剪</el-button>
+        </template>
         <el-button size="small" type="warning" plain @click="reprocessTask(item.task_id)" v-if="item.status === 'success' || item.status === 'failed' || item.status === 'cancelled'"> 重新制作 </el-button>
         <el-button size="small" type="danger" plain @click="stopTask(item.task_id)" v-if="item.status === 'pending' || item.status === 'processing' || item.status === 'uploading'"> 停止 </el-button>
         <el-button size="small" type="danger" @click="deleteTask(item.task_id)">删除</el-button>

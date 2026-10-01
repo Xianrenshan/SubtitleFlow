@@ -248,6 +248,8 @@ const app = window.Vue.createApp({
                 } else {
                     window.ElementPlus.ElMessage.error('没有任务被派活：' + describeRejected(rejected));
                 }
+                // 勾选使命已完成（入队的翻活跃、被拒的留在原地），出清避免残留
+                if (historyModule.clearSelection) historyModule.clearSelection();
                 fetchHistory();
             } catch (e) {
                 window.ElementPlus.ElMessage.error('派活失败: ' + e.message);

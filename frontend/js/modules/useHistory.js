@@ -6,15 +6,41 @@ const { ref, reactive, computed } = window.Vue;
 export function useHistory() {
     const historyTasks = ref([]);
     const historyFilter = reactive({ status: '', search: '' });
+    // 勾选派活：选中任务 id 集合；活跃态（uploading/pending/processing）不可勾（契约「阶段派活」）
+    const selectedIds = ref([]);
     let debounceTimer = null;
 
-    const onSearchInput = () => { 
-        if (debounceTimer) clearTimeout(debounceTimer); 
-        debounceTimer = setTimeout(() => { fetchHistory(); }, 500); 
+    // 判断"还在跑"只看活跃三态，与 useUpload/app.js 同一口径，不枚举终态清单
+    const isActiveStatus = (s) => ['uploading', 'pending', 'processing'].includes(s);
+
+    const toggleSelect = (item, checked) => {
+        if (checked) {
+            if (!selectedIds.value.includes(item.task_id)) selectedIds.value.push(item.task_id);
+        } else {
+            selectedIds.value = selectedIds.value.filter(id => id !== item.task_id);
+        }
     };
 
-    const filteredHistoryTasks = computed(() => { 
-        return historyTasks.value; 
+    const isAllSelected = computed(() => {
+        const selectable = historyTasks.value.filter(t => !isActiveStatus(t.status));
+        return selectable.length > 0 && selectable.every(t => selectedIds.value.includes(t.task_id));
+    });
+
+    const toggleSelectAll = (checked) => {
+        selectedIds.value = checked
+            ? historyTasks.value.filter(t => !isActiveStatus(t.status)).map(t => t.task_id)
+            : [];
+    };
+
+    const clearSelection = () => { selectedIds.value = []; };
+
+    const onSearchInput = () => {
+        if (debounceTimer) clearTimeout(debounceTimer);
+        debounceTimer = setTimeout(() => { fetchHistory(); }, 500);
+    };
+
+    const filteredHistoryTasks = computed(() => {
+        return historyTasks.value;
     });
 
     const fetchHistory = async () => {
@@ -22,20 +48,23 @@ export function useHistory() {
             const params = new URLSearchParams();
             if (historyFilter.status) params.append('status', historyFilter.status);
             if (historyFilter.search) params.append('search', historyFilter.search);
-            params.append('page', '1'); 
+            params.append('page', '1');
             params.append('page_size', '1000');
             const res = await fetch('/api/tasks?' + params.toString());
             const data = await res.json();
-            if (res.ok) { 
-                historyTasks.value = (data.tasks || []).map(item => ({ 
-                    ...item, 
-                    showCrops: false, 
-                    cropsLoaded: false, 
-                    crops: [] 
-                })); 
+            if (res.ok) {
+                historyTasks.value = (data.tasks || []).map(item => ({
+                    ...item,
+                    showCrops: false,
+                    cropsLoaded: false,
+                    crops: []
+                }));
+                // 勾选只保留仍存在且仍可派活的任务：派活后任务翻活跃/消失时自动出清
+                const valid = new Set(historyTasks.value.filter(t => !isActiveStatus(t.status)).map(t => t.task_id));
+                selectedIds.value = selectedIds.value.filter(id => valid.has(id));
             }
-        } catch (e) { 
-            window.ElementPlus.ElMessage.error('获取历史失败: ' + e.message); 
+        } catch (e) {
+            window.ElementPlus.ElMessage.error('获取历史失败: ' + e.message);
         }
     };
 
@@ -114,6 +143,12 @@ export function useHistory() {
     return {
         historyTasks,
         historyFilter,
+        selectedIds,
+        isActiveStatus,
+        toggleSelect,
+        isAllSelected,
+        toggleSelectAll,
+        clearSelection,
         onSearchInput,
         filteredHistoryTasks,
         fetchHistory,

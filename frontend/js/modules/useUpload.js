@@ -408,6 +408,9 @@ export function useUpload(task) {
                 .catch(() => {});
         } else if (batchTasks.value.length === 0) {
             task.value = null;
+        } else if (batchTasks.value.every(t => t.status === 'uploaded')) {
+            // 仅上传批次全员落库：没有"当前任务"可言，退回上传区，不挂一张过期的大卡
+            task.value = null;
         }
     };
 
