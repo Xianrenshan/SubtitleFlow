@@ -30,12 +30,16 @@
 
 ## 任务生命周期
 
-状态共 6 个：`uploading / pending / processing / success / failed / cancelled`；消费者（`backend/tasks.py` consumer_loop）
-**串行**取队列任务，失败隔离（一个任务失败不连坐排队任务）。停止（`POST /api/tasks/{id}/cancel`）
+状态共 9 个：活跃 `uploading / pending / processing`（可取消、不可派活、无下载按钮），
+休眠 `uploaded / asr_done / translated`（没在跑、等派活）与终态 `success / failed / cancelled`；
+历史页可对休眠态**派活**（`POST /api/tasks/dispatch`，只派 识别/翻译/压制/完整流程 之一，跑完即停），
+上传页另有「仅上传」模式（上传完落 `uploaded` 不入队）。行为契约见
+docs/product-contracts.md「状态机」「阶段派活」「仅上传」「产物下载与状态解耦」——
+**改生命周期先改那份文档，再改代码，并同步 `tests/test_task_lifecycle.py`**。
+消费者（`backend/tasks.py` consumer_loop）**串行**取队列任务，失败隔离（一个任务失败不连坐排队任务）。
+停止（`POST /api/tasks/{id}/cancel`）
 走协作式取消：步骤之间查状态、翻译批循环与 ffmpeg 进度循环轮询事件（`backend/cancellation.py`）；
 Whisper 转录不可打断，跑完后即止步，**不再发起后续 API 调用**。
-完整行为契约（停止/删除/重新制作/失败隔离）在 `docs/product-contracts.md`——
-**改生命周期先改那份文档，再改代码，并同步 `tests/test_task_lifecycle.py`。**
 
 ## 跑测试
 

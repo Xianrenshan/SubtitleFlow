@@ -162,11 +162,6 @@ const app = window.Vue.createApp({
                     elapsedSec.value = newTask.step_elapsed_sec;
                 }
             }
-
-            // 如果任务完成，清空轮询资源（但轮询由 useUpload 管理，这里只处理 UI）
-            if (newTask.status === 'success' || newTask.status === 'failed') {
-                // 不停止轮询，由 useUpload 自行判断
-            }
         }, { deep: true });
 
         /* ========== 重置主界面 ========== */
