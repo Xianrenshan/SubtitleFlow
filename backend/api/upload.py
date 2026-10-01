@@ -84,6 +84,22 @@ def _save_and_validate_subtitle(task_id: str, original_filename: str, subtitle_f
             temp_path.unlink()
         return False
 
+# 上传模式：auto=上传完成即入队跑全流程；upload_only=仅上传，落 uploaded 休眠等派活
+UPLOAD_MODES = ("auto", "upload_only")
+
+
+def _mode_target(mode: str) -> tuple[str, str]:
+    """由上传模式得翻转入队的目标状态与步骤文案（契约 docs/product-contracts.md「仅上传」）。"""
+    if mode == "upload_only":
+        return "uploaded", "已上传，等待派活"
+    return "pending", "排队等待处理"
+
+
+def _check_mode(mode: str) -> None:
+    if mode not in UPLOAD_MODES:
+        raise HTTPException(400, f"未知上传模式: {mode}，支持: {', '.join(UPLOAD_MODES)}")
+
+
 # =============================================================================
 # 提交即建记录：点「开始处理」时按选择顺序登记整批任务（uploading），定序用
 # =============================================================================
@@ -94,12 +110,14 @@ class RegisterBatchItem(BaseModel):
 
 class RegisterBatchRequest(BaseModel):
     items: list[RegisterBatchItem]
+    mode: str = "auto"  # 仅上传模式由前端在此声明；上传完成翻转时各上传通道会再各自携带
 
 
 @router.post("/upload/register-batch")
 async def register_batch(req: RegisterBatchRequest):
     if not req.items:
         raise HTTPException(400, "批次为空")
+    _check_mode(req.mode)
     for it in req.items:
         ext = Path(it.filename).suffix.lower()
         if ext not in ALLOWED_EXTENSIONS:
@@ -122,12 +140,13 @@ async def register_batch(req: RegisterBatchRequest):
 # =============================================================================
 @router.post("/upload")
 async def upload_video(file: UploadFile = File(...), subtitle: UploadFile = File(None),
-                       task_id: str = Query(None)):
+                       task_id: str = Query(None), mode: str = Query("auto")):
     filename = file.filename or "unknown_video"
     ext = Path(filename).suffix.lower()
 
     if not ext or ext not in ALLOWED_EXTENSIONS:
         raise HTTPException(400, f"不支持的视频格式: {ext}，支持: {', '.join(ALLOWED_EXTENSIONS)}")
+    _check_mode(mode)
 
     # 若前端已登记该任务（提交即建记录），复用它；否则兼容旧行为新建
     existing = None
@@ -149,7 +168,9 @@ async def upload_video(file: UploadFile = File(...), subtitle: UploadFile = File
     file_size = video_path.stat().st_size
     if existing:
         # 带状态守卫的翻转：记录已被停止/删除时绝不重新入队（契约：停止即止损）
-        if not await mark_upload_pending(task_id, str(video_path), file_size):
+        target_status, target_step = _mode_target(mode)
+        if not await mark_upload_pending(task_id, str(video_path), file_size,
+                                         target_status=target_status, current_step=target_step):
             video_path.unlink(missing_ok=True)
             print(f"[upload] 🛑 任务 {task_id[:8]} 已不在 uploading 状态，丢弃上传文件")
             return {"task_id": task_id, "status": "discarded", "discarded": True}
@@ -169,13 +190,15 @@ class UploadInitRequest(BaseModel):
     filename: str
     file_size: int
     total_chunks: int
-    task_id: str | None = None  # 已登记的记录；提供则 complete 时复用并翻转为 pending
+    task_id: str | None = None  # 已登记的记录；提供则 complete 时复用并翻转入队
+    mode: str = "auto"  # 写入 meta，complete 时读取以决定翻转目标状态
 
 @router.post("/upload/init")
 async def init_upload(req: UploadInitRequest):
     ext = Path(req.filename).suffix.lower()
     if not ext or ext not in ALLOWED_EXTENSIONS:
         raise HTTPException(400, f"不支持的视频格式: {ext}，支持: {', '.join(ALLOWED_EXTENSIONS)}")
+    _check_mode(req.mode)
 
     upload_id = str(uuid.uuid4())
     session_dir = _get_session_dir(upload_id)
@@ -189,6 +212,7 @@ async def init_upload(req: UploadInitRequest):
         "ext": ext,
         "status": "uploading",
         "task_id": req.task_id,
+        "mode": req.mode,
         "created_at": __import__("datetime").datetime.utcnow().isoformat(),
     }
     _write_meta(upload_id, meta)
@@ -268,16 +292,21 @@ async def complete_upload(upload_id: str = Query(...), has_subtitle: bool = Quer
 
     file_size = video_path.stat().st_size
     if registered_task_id:
-        # 带状态守卫的翻转：记录已被停止/删除时绝不重新入队（契约：停止即止损）
-        if not await mark_upload_pending(task_id, str(video_path), file_size):
+        # 带状态守卫的翻转：记录已被停止/删除时绝不重新入队（契约：停止即止损）。
+        # 翻转目标由上传模式决定（契约 docs/product-contracts.md「仅上传」）。
+        target_status, target_step = _mode_target(meta.get("mode", "auto"))
+        if not await mark_upload_pending(task_id, str(video_path), file_size,
+                                         target_status=target_status, current_step=target_step):
             video_path.unlink(missing_ok=True)
             print(f"[upload] 🛑 任务 {task_id[:8]} 已不在 uploading 状态，"
                   f"丢弃已合并视频，不重新入队")
             return {"task_id": task_id, "status": "discarded", "discarded": True}
+        echo_status = "ready_for_subtitle" if has_subtitle else target_status
     else:
         await create_task(task_id, str(video_path), original_filename=meta["filename"], file_size=file_size)
+        echo_status = "ready_for_subtitle" if has_subtitle else "pending"
 
-    return {"task_id": task_id, "status": "ready_for_subtitle" if has_subtitle else "pending"}
+    return {"task_id": task_id, "status": echo_status}
 
 @router.post("/upload/subtitle")
 async def upload_subtitle(task_id: str = Query(...), subtitle: UploadFile = File(...)):
