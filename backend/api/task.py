@@ -20,6 +20,12 @@ async def task_status(task_id: str):
         step_elapsed_sec=task.step_elapsed_sec,
         eta_sec=task.eta_sec,
         step_started_at=task.step_started_at,
+        phase=task.phase,
+        run_group_id=task.run_group_id,
+        output_video_path=task.output_video_path,
+        output_zh_srt=task.output_zh_srt,
+        output_en_srt=task.output_en_srt,
+        output_meta=task.output_meta,
     )
     if task.status == TaskStatus.SUCCESS:
         resp.download_urls = {

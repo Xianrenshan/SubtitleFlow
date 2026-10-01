@@ -382,6 +382,50 @@ def test_register_batch_rejects_unknown_mode():
             items=[{"filename": "demo.mp4", "file_size": 1}], mode="yolo")))
 
 
+# ========== 下载解耦：产物在即可下，不看状态 ==========
+@pytest.fixture
+def download_client():
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from backend.api import download as download_api
+    app = FastAPI()
+    app.include_router(download_api.router, prefix="/api")
+    return TestClient(app)
+
+
+def test_download_released_by_file_in_dormant_status(artifacts_root, download_client):
+    tid = _seed(artifacts_root, status="asr_done", with_arts=("en_srt",))
+
+    res = download_client.get(f"/api/download/{tid}/en_srt")
+    assert res.status_code == 200, "识别完成的休眠任务，英字幕在盘上就必须可下载"
+    res = download_client.get(f"/api/download/{tid}/zh_srt")
+    assert res.status_code == 404, "没跑过翻译，中文字幕产物不存在应 404"
+
+
+def test_download_404_when_field_points_to_missing_file(artifacts_root, download_client):
+    tid = _seed(artifacts_root, status="translated", with_arts=("zh_srt",))
+    (artifacts_root / "output" / tid / _ART_NAMES["zh_srt"]).unlink()  # 文件被人清了
+
+    res = download_client.get(f"/api/download/{tid}/zh_srt")
+    assert res.status_code == 404, "DB 字段在但文件没了，必须 404 而不是 500"
+
+
+def test_download_success_old_path_regression(artifacts_root, download_client):
+    tid = _seed(artifacts_root, status="success", with_arts=("en_srt", "zh_srt", "meta", "video"))
+    for file_type in ("video", "zh_srt", "en_srt", "meta"):
+        assert download_client.get(f"/api/download/{tid}/{file_type}").status_code == 200
+
+
+def test_download_backend_stays_lenient_for_active_status(artifacts_root, download_client):
+    """后端不做活跃态拦截是契约里的刻意取舍（前端负责隐藏按钮）；这里钉住这个行为。"""
+    tid = _seed(artifacts_root, status="processing", with_arts=("en_srt",))
+    assert download_client.get(f"/api/download/{tid}/en_srt").status_code == 200
+
+
+def test_download_unknown_task_404(artifacts_root, download_client):
+    assert download_client.get(f"/api/download/{new_id()}/en_srt").status_code == 404
+
+
 # ========== 重新制作与派活的互恰 ==========
 def test_reprocess_resets_phase_and_group(tmp_path, monkeypatch):
     from backend.pipeline import artifacts as artifacts_module

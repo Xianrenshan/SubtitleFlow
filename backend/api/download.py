@@ -50,10 +50,14 @@ def _sanitize_filename(name: str, max_len: int = 60) -> str:
 
 @router.get("/download/{task_id}/{file_type}")
 async def download_file(task_id: str, file_type: str):
+    """产物下载与状态解耦（契约 docs/product-contracts.md「产物下载与状态解耦」）：
+    不看 status，只按产物路径 + 文件存在性放行——休眠态（识别/翻译完成）同样可下载
+    已完成阶段的产物，文件不存在一律 404。活跃态不显示下载按钮由前端负责
+    （后端保持宽松是个人工具的刻意取舍，下载到半成品的风险由按钮隐藏规避）。"""
     task = await get_task(task_id)
-    if not task or task.status != "success":
-        raise HTTPException(404, "任务未完成或不存在")
-    
+    if not task:
+        raise HTTPException(404, "任务不存在")
+
     type_map = {
         "video": task.output_video_path,
         "zh_srt": task.output_zh_srt,
