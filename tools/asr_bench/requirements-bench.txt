@@ -1,0 +1,3 @@
+# 仅供 tools/asr_bench 影子实验使用，不进主依赖（AGENTS 验收第 4 条：不引入新构建体系）
+fermion-research==0.2.15
+soundfile>=0.12

@@ -12,5 +12,7 @@ test_video/
 config.json
 config.json.bak*
 tools_code
+# ASR 影子实验的中间产物（wav / json / srt / 报告），体积大且可重跑
+tools/asr_bench/out/
 frontend-app/node_modules/
 .DS_Store
