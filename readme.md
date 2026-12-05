@@ -48,7 +48,7 @@
 
 - **前端**：`index.html` + 4 个标签页模板 + 7 个 JS 模块 + 7 个 CSS，Vue 3 + Element Plus（CDN 引入），不需构建。
 - **后端**：Python 3.10+，FastAPI + aiosqlite（SQLAlchemy 异步）。
-- **核心依赖**：stable-ts（faster-whisper 后端）、litellm、pysubs2、deepfilternet（降噪，可选）。
+- **核心依赖**：stable-ts（faster-whisper 后端）、fermion-research（Phonon B 路径，可选）、litellm、pysubs2、deepfilternet（降噪，可选）。
 
 ---
 
@@ -75,6 +75,9 @@ git clone https://github.com/Xianrenshan/SubtitleFlow.git
 cd SubtitleFlow
 pip install -r requirements.txt
 ```
+
+Phonon（B 路径，`asr.engine = "phonon"`）的模型（默认 `phonon-2.5-en`）**首次运行自动下载**；
+国内建议设置 `HF_ENDPOINT=https://hf-mirror.com`（代码默认已走该镜像，显式设置会覆盖默认值）。
 
 ### 配置
 

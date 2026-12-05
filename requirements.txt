@@ -6,6 +6,7 @@ sqlalchemy>=2.0.0
 aiosqlite>=0.19.0
 stable-ts>=2.0.0
 faster-whisper>=1.0.0
+fermion-research==0.2.15
 pysubs2>=1.6.0
 litellm>=1.40.0
 requests>=2.31.0

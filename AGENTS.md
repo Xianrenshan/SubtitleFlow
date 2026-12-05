@@ -10,7 +10,7 @@
 | 步 | 模块 | 输入 | 输出（均在 `output/<task>/`） |
 |---|---|---|---|
 | 1 | `step1_generate_prompt.py` | 视频标题 | ASR 提示词（注入 Whisper `initial_prompt`） |
-| 2 | `step2_whisper.py` + `subtitle_reconstruction.py` | 视频 | `<base>.srt`、`<base>.txt`、`<base>_words.json` |
+| 2 | `asr.py`（引擎调度）→ `step2_whisper.py`（A 路径）/ `asr_phonon.py`（B 路径）+ `subtitle_reconstruction.py` | 视频 | `<base>.srt`、`<base>.txt`、`<base>_words.json` |
 | 3 | `step3_analyze_and_translate.py` | `<base>.txt` | `<base>_zh.srt`、`<base>_zh.txt`、`<base>_meta.json` |
 | 4 | `step4_burn_subtitles.py` | 两个 srt + 视频 | 成品 mp4 |
 
@@ -39,7 +39,7 @@ docs/product-contracts.md「状态机」「阶段派活」「仅上传」「产�
 消费者（`backend/tasks.py` consumer_loop）**串行**取队列任务，失败隔离（一个任务失败不连坐排队任务）。
 停止（`POST /api/tasks/{id}/cancel`）
 走协作式取消：步骤之间查状态、翻译批循环与 ffmpeg 进度循环轮询事件（`backend/cancellation.py`）；
-Whisper 转录不可打断，跑完后即止步，**不再发起后续 API 调用**。
+ASR 转录不可打断（Whisper 线程与 Phonon 子进程都无法安全中止），跑完后即止步，**不再发起后续 API 调用**。
 
 ## 跑测试
 
@@ -71,6 +71,9 @@ python -m pytest                      # 全离线：不联网、不加载模型�
   `crop_service.time_str_to_seconds` 与 `step4.time_str_to_seconds`（字符串 → 秒，后者用裸 `except:`
   把非法输入静默变成 0，改时要小心）。
 - 观测手段只有 `print`（90+ 处），没有结构化日志。排错靠 stdout 和数据库里的 `error_message`。
+- ASR B 路径（Phonon）**刻意不复用 deepfilternet 降噪**（实验确认不影响其输入质量），
+  且进度只有 0 → 100：fermion CLI 不吐中间进度，前端看到的是"已开始/已完成"，不是伪装的细分百分比。
+  默认引擎仍是 `whisper`，不切 `asr.engine` 时行为与旧版完全一致。
 
 ## 验收标准（每轮改动都要满足）
 
@@ -87,3 +90,5 @@ python -m pytest                      # 全离线：不联网、不加载模型�
    但请改成从环境变量读取，别哪天顺手把整个 `tools/` 强制加进版本库。
 6. 改动任务生命周期（状态机、停止、删除、重新制作、队列语义）：先改 `docs/product-contracts.md`，
    再改代码，同步 `tests/test_task_lifecycle.py`，并确认前端把 `cancelled` 当终态（轮询/徽章/状态文案）。
+7. 切换 ASR 引擎（`asr.engine`）后必须走历史页**派活「识别」**，不能直接"重新制作/继续"：
+   跳步判据是"英文字幕存在且非空"，否则会沿用旧引擎的 srt，看起来像切换没生效。
