@@ -1,4 +1,9 @@
-"""影子实验台的纯计算函数：不加载模型，也不写盘（除了 metrics 自己不写）。"""
+"""影子实验台的纯计算函数：不加载模型，也不写盘（除了 metrics 自己不写）。
+
+Phonon 的 JSON→result 转换与热词拆分已迁到 backend.pipeline.asr_phonon（只留一份实现），
+metrics 只做转出引用，所以这两组断言直接打新家。
+"""
+from backend.pipeline.asr_phonon import phonon_payload_to_result, prompt_to_hotwords
 from backend.pipeline.subtitle_reconstruction import format_timestamp
 from tools.asr_bench import metrics
 
@@ -72,7 +77,7 @@ def test_phonon_payload_conversion_keeps_punctuation_and_drops_empty():
         ],
         "truncated": True,
     }
-    result, truncated = metrics.phonon_payload_to_result(payload)
+    result, truncated = phonon_payload_to_result(payload)
 
     assert truncated is True
     words = result.segments[0].words
@@ -81,14 +86,14 @@ def test_phonon_payload_conversion_keeps_punctuation_and_drops_empty():
 
 
 def test_phonon_payload_without_words_yields_empty_result():
-    result, truncated = metrics.phonon_payload_to_result({"words": [], "truncated": False})
+    result, truncated = phonon_payload_to_result({"words": [], "truncated": False})
     assert result.segments == []
     assert truncated is False
 
 
 def test_prompt_to_hotwords_dedupes_and_caps():
     prompt = "Man Utd, Old Trafford, man utd, Bruno Fernandes,  , Rashford"
-    assert metrics.prompt_to_hotwords(prompt) == ["Man Utd", "Old Trafford", "Bruno Fernandes", "Rashford"]
+    assert prompt_to_hotwords(prompt) == ["Man Utd", "Old Trafford", "Bruno Fernandes", "Rashford"]
 
     many = ", ".join(f"Term{i}" for i in range(40))
-    assert len(metrics.prompt_to_hotwords(many, limit=25)) == 25
+    assert len(prompt_to_hotwords(many, limit=25)) == 25

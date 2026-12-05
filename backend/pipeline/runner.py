@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Callable, Awaitable, Dict
 
 from backend.config import PROJECT_ROOT
-from backend.pipeline import step1_generate_prompt, step2_whisper, step3_analyze_and_translate, step4_burn_subtitles, subtitle_reconstruction
+from backend.pipeline import asr, step1_generate_prompt, step3_analyze_and_translate, step4_burn_subtitles, subtitle_reconstruction
 from backend.pipeline.artifacts import artifact_paths
 from backend.database import update_task, get_task
 from backend.pipeline.heartbeat import heartbeat_updater
@@ -111,7 +111,7 @@ async def run_pipeline(video_path: Path, config: dict, progress_callback: Callab
             try:
                 # ✅ 接收纯净的 result 对象
                 result = await asyncio.to_thread(
-                    step2_whisper.run_whisper, video_path, config, initial_prompt, output_dir, updater2, whisper_progress
+                    asr.run_asr, video_path, config, initial_prompt, output_dir, updater2, whisper_progress
                 )
                 # ✅ 调用增量构建引擎进行字幕打包
                 if result and result.segments:

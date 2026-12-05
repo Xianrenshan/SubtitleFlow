@@ -1,13 +1,14 @@
-"""影子实验台的纯计算部分：解析字幕、统计形态、算 A/B 差异、转换 Phonon 结果。
+"""影子实验台的纯计算部分：解析字幕、统计形态、算 A/B 差异。
 
 刻意不 import fermion / whisper：这里只做数据换算，测试不用加载任何模型。
 字幕格式解析复用 step3，不另写一份正则（格式是跨模块契约，抄副本迟早对不上）。
+Phonon 的 JSON→result 转换与热词拆分也在 backend 侧只有一份（本模块只做转出引用）。
 """
 import re
 from difflib import SequenceMatcher
 from pathlib import Path
-from types import SimpleNamespace
 
+from backend.pipeline.asr_phonon import phonon_payload_to_result, prompt_to_hotwords
 from backend.pipeline.step3_analyze_and_translate import parse_subtitle_entries
 
 _WORD = re.compile(r"[a-z0-9']+")
@@ -109,35 +110,3 @@ def subtitle_stats(entries: list[dict], video_duration: float | None = None,
         "last_end": entries[-1]["end"],
         "coverage": round(last_end / video_duration, 3) if video_duration else None,
     }
-
-
-def phonon_payload_to_result(payload: dict):
-    """把 fermion --json 的输出转成 reconstruct_and_save 认识的鸭子类型结果。
-
-    断句引擎只读 segments[].words[] 的 word/start/end，而且会自己扁平化，
-    所以把全部词塞进一个合成 segment 就够了，不需要沿用它的 segment 边界。
-    返回 (result, truncated)。
-    """
-    words = []
-    for item in payload.get("words") or []:
-        text = (item.get("text") or "").strip()
-        if not text or item.get("start") is None or item.get("end") is None:
-            continue
-        words.append(SimpleNamespace(
-            word=text, start=float(item["start"]), end=float(item["end"])))
-    segments = [SimpleNamespace(words=words)] if words else []
-    return SimpleNamespace(segments=segments), bool(payload.get("truncated"))
-
-
-def prompt_to_hotwords(prompt: str, limit: int = 25) -> list[str]:
-    """Step 1 产出的逗号分隔专名表 -> Phonon 热词表（上限 25）。"""
-    seen, out = set(), []
-    for part in prompt.split(","):
-        term = part.strip().strip('"').strip("'")
-        if not term or term.lower() in seen:
-            continue
-        seen.add(term.lower())
-        out.append(term)
-        if len(out) >= limit:
-            break
-    return out
