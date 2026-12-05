@@ -28,6 +28,12 @@
     "beam_size": 5,
     "language": "en"
   },
+  "asr": {
+    "engine": "whisper",
+    "phonon_model": "phonon-2.5-en",
+    "phonon_threads": 0,
+    "hotword_limit": 25
+  },
   "ffmpeg": {
     "executable": "D:/tools/ffmpeg/bin/ffmpeg.exe",
     "ffprobe": "D:/tools/ffmpeg/bin/ffprobe.exe"

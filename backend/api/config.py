@@ -1,6 +1,6 @@
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 from backend.config import config_manager
 
 router = APIRouter()
@@ -19,6 +19,12 @@ class WhisperConfig(BaseModel):
     compute_type: str = "int8"
     beam_size: int = 5
     language: str = "en"
+
+class AsrConfig(BaseModel):
+    engine: Literal["whisper", "phonon"] = "whisper"   # 默认 A 路径，不切就与旧版行为一致
+    phonon_model: str = "phonon-2.5-en"
+    phonon_threads: int = 0        # 0 = 交给 fermion 自己挑线程数
+    hotword_limit: int = 25        # Phonon-2 系列上限 25
 
 class FontConfig(BaseModel):
     zh: str = "Microsoft YaHei"
@@ -80,6 +86,7 @@ class ConfigUpdate(BaseModel):
 
     features: Optional[FeaturesConfig] = None
     whisper: Optional[WhisperConfig] = None
+    asr: Optional[AsrConfig] = None
     font: Optional[FontConfig] = None
     ffmpeg: Optional[FfmpegConfig] = None
     online_api: Optional[OnlineApiConfig] = None
