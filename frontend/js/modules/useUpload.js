@@ -343,7 +343,7 @@ export function useUpload(task) {
         if (tasks.length === 0) {
             // 如果没有活跃任务，检查是否整组落位（休眠/终态都算落位）
             const allDone = batchTasks.value.length > 0 && batchTasks.value.every(t => !isActive(t));
-            if (allDone && pollingTimer.value) {
+            if ((allDone || batchTasks.value.length === 0) && pollingTimer.value) {
                 clearInterval(pollingTimer.value);
                 pollingTimer.value = null;
             }
@@ -355,7 +355,14 @@ export function useUpload(task) {
         for (const t of tasks) {
             try {
                 const res = await fetch('/api/tasks/' + t.task_id);
-                if (!res.ok) continue;
+                if (!res.ok) {
+                    // 404 = 任务已被删除/后端重启后记录不在了：必须停止跟踪，
+                    // 否则这个死 id 会被 1.5 秒一次地永久轮询下去（日志刷屏、白烧 CPU）。
+                    if (res.status === 404) {
+                        batchTasks.value = batchTasks.value.filter(e => e.task_id !== t.task_id);
+                    }
+                    continue;
+                }
                 const data = await res.json();
                 // 更新 batchTasks 中的状态
                 const entry = batchTasks.value.find(e => e.task_id === t.task_id);
@@ -399,7 +406,14 @@ export function useUpload(task) {
         if (current && current.task_id) {
             // 从 /api/tasks 获取完整数据并更新 task
             fetch('/api/tasks/' + current.task_id)
-                .then(res => res.json())
+                .then(res => {
+                    if (res.status === 404) {
+                        // 任务已不存在：停止展示，避免对着死 id 一直轮询
+                        task.value = null;
+                        return null;
+                    }
+                    return res.ok ? res.json() : null;
+                })
                 .then(data => {
                     if (data && data.task_id) {
                         task.value = data;
