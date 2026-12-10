@@ -174,6 +174,8 @@ def _translate_batch_single_endpoint(ep: dict, texts: List[str], system_prompt: 
     user_prompt = (
         "请将以下带序号的英文逐句翻译成中文，严格保持 [序号] 格式，"
         "每行输出一个翻译结果，不要解释，不要合并或拆分句子。\n"
+        "译文只输出台词本身：禁止括号注释、备注、说明或任何元话语；"
+        "若某条是上一句的结尾，直接翻译，不要解释它的归属。\n"
         "注意：部分条目可能是同一句话的子句（以逗号等标点结尾），"
         "翻译时请保持与前后条的语义连贯自然。\n\n"
     )
@@ -214,15 +216,40 @@ def _translate_batch_single_endpoint(ep: dict, texts: List[str], system_prompt: 
         enable_thinking=ep.get("enable_thinking")
     )
 
-    # 解析 [序号] 格式
+    # 解析 [序号] 格式（顺带剥离 AI 元话语注释）
     zh_lines = {}
+    meta_boundary = 0
+    meta_annotation = 0
     for line in content.split("\n"):
         match = re.match(r'\[(\d+)\]\s*(.*)', line.strip())
         if match:
             idx = int(match.group(1))
             text_val = match.group(2).strip()
             if text_val:
-                zh_lines[idx] = text_val
+                cleaned, kind = strip_meta_notes(text_val)
+                if kind == "boundary":
+                    meta_boundary += 1
+                elif kind == "annotation":
+                    meta_annotation += 1
+                if cleaned:
+                    zh_lines[idx] = cleaned
+
+    if meta_annotation:
+        print(f"[meta_note] 🧹 剥离 AI 注释 {meta_annotation} 处"
+              f"（{ep['name']}，批次 {len(texts)} 行）")
+
+    # 边界类注释说明译文可能整体错位：大批次直接二分重发，小批次剥离后继续
+    if meta_boundary and len(texts) > MIN_PARTIAL_BATCH_SIZE:
+        raise BatchAlignmentError(
+            f"{ep['name']} 检测到 {meta_boundary} 处 AI 边界注释，"
+            f"译文可能错位，触发二分重发",
+            partial_results=zh_lines,
+            expected_count=len(texts),
+            actual_count=len(zh_lines),
+        )
+    if meta_boundary:
+        print(f"[meta_note] ⚠️ 小批次仍有 {meta_boundary} 处边界注释，"
+              f"已剥离接受（批次 {len(texts)} 行）")
 
     # 对齐完整性硬校验：要求序号 1..N 全部存在且不多不少
     # 不通过 → 立即抛内容层故障异常（携带部分结果供兜底），绝不在此重试或换端点
@@ -339,6 +366,45 @@ def translate_batch(texts: List[str], config: dict, system_prompt: str = "",
                 print(f"[fallback] ✅ 小批次对齐失败，但部分结果过滤后恰好完整，已全部采用译文")
 
             return results
+
+
+# AI 元话语注释检测：模型偶尔会在译文里塞"（备注：…）""（本句为上一句结尾）"这类说明。
+# 合法括号（缩写、译名、片名）很常见，所以只按关键词判定，绝不做"见括号即杀"。
+_META_NOTE = re.compile(r"[（(]([^（）()]{1,120})[）)]")
+_BOUNDARY_WORDS = (
+    "上一句", "上句", "本句", "这句", "此句", "该句", "前一句", "下一句",
+    "承接", "上文", "下文", "句意", "语意", "未完", "说话人", "旁白",
+)
+_ANNOTATION_WORDS = (
+    "备注", "注：", "注:", "说明", "解释", "提示", "译注", "注脚",
+    "意译", "直译", "译文", "原文",
+)
+_ENGLISH_META = re.compile(r"\b(note|translator|literally|meaning|i\.e\.)", re.IGNORECASE)
+
+
+def strip_meta_notes(text: str) -> tuple[str, str]:
+    """剥离译文里的 AI 元话语注释，返回 (清洗后文本, 类型)。
+
+    类型：none（没问题）/ annotation（可安全剥掉的说明）/ boundary（"本句是上一句结尾"这类，
+    意味着译文可能整体错位，调用方应优先重发而不是简单剥离）。
+    """
+    kind = "none"
+
+    def _drop(match):
+        nonlocal kind
+        inner = match.group(1)
+        if any(word in inner for word in _BOUNDARY_WORDS):
+            kind = "boundary"
+            return ""
+        if any(word in inner for word in _ANNOTATION_WORDS) or _ENGLISH_META.search(inner):
+            if kind == "none":
+                kind = "annotation"
+            return ""
+        return match.group(0)
+
+    cleaned = _META_NOTE.sub(_drop, text)
+    cleaned = re.sub(r"\s{2,}", " ", cleaned).strip(" ，,、;；")
+    return cleaned, kind
 
 
 def batch_translate_online(entries: List[Dict], config: dict,
