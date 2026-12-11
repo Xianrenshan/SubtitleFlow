@@ -79,7 +79,7 @@ def run_phonon(video_path: Path, config: dict, prompt_text: str = "",
 7. stdout 解析为 JSON（容错：取首个 `{` 到最后一个 `}`）。`returncode != 0` 抛 `RuntimeError`，附 stderr 末尾 800 字符。
 8. 转结果：`words[]` → `SimpleNamespace(word=text, start, end)`，空文本丢弃；全部词放进**一个**合成 segment（断句引擎会自己扁平化）。
 9. `payload["truncated"] is True` 时打印显式告警，禁止静默。
-10. 进度：开始把 `progress_dict["percent"]` 置 0 并可调用一次 `progress_callback(2, None)`；结束时置 100。**不要伪造百分比。**
+10. 进度：开始把 `progress_dict["percent"]` 置 0 并调用一次 `progress_callback(2, None)`；转写期间按「音频时长 ÷ 实测速度（`PHONON_RTF`）」每 1 秒估算一次百分比并封顶 90%，结束时置 100。fermion 不提供真实进度，日志与文档都要标明这是估算值，且不允许停在 99%。
 11. 模块内**不得 `import fermion`**（只用 CLI），保证导入轻量、测试环境无需装包。
 
 ### 3.2 新增 `backend/pipeline/asr.py`（调度器）
@@ -129,7 +129,7 @@ def run_asr(video_path, config, prompt_text="", output_dir=None,
 - `readme.md`：核心依赖补一行；安装说明补「模型首次运行自动下载，国内设置 `HF_ENDPOINT=https://hf-mirror.com`」。
 - `AGENTS.md`：流水线表 Step 2 补 B 路径模块名；「Whisper 转录不可打断」改为「ASR 转录不可打断」；验收标准补一条「切换 ASR 引擎必须走派活识别，不能直接重跑」。
 - `docs/product-contracts.md` 第 64 行同类措辞同步。
-- 明确记录取舍：B 路径不复用 deepfilternet 降噪（用户确认不影响）；进度只有 0→100。
+- 明确记录取舍：B 路径不复用 deepfilternet 降噪（用户确认不影响）；进度是按时长估算（封顶 90%），不是真实解码进度。
 
 ## 6. 提交拆分（每个提交点前跑一次 pytest）
 
