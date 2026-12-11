@@ -3,13 +3,16 @@
 刻意不 import fermion：一律走 CLI 子进程，导入本模块的环境（含测试）无需安装该包。
 下游断句 / 翻译 / 压制完全复用现有实现，这里只替换"词级时间戳生产者"。
 取舍：不复用 deepfilternet 降噪（实验确认不影响 Phonon 的上游输入质量）；
-进度只有 0 → 100，不伪造百分比。
+fermion 不吐中间进度，按音频时长与实测速度估算百分比（封顶 90%，结束置 100）。
 """
 import json
 import os
 import shutil
 import subprocess
 import sys
+import time
+import wave
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -21,6 +24,31 @@ from backend.pipeline.asr import (
 
 # 国内直连 huggingface.co 经常超时，首次自动下载模型必失败
 HF_ENDPOINT = "https://hf-mirror.com"
+
+# fermion CLI 不提供中间进度；这个倍率来自 6 核 Zen2 实测（约 14 倍实时），
+# 只用于让进度条连续推进，误差由 90% 封顶兜住
+PHONON_RTF = 14.0
+PROGRESS_CAP = 90
+
+
+def estimate_percent(elapsed: float, duration: float, rtf: float = PHONON_RTF) -> int:
+    """按「音频时长 / 估算速度」推进百分比，封顶 90%，避免卡在 99%。"""
+    if duration <= 0 or rtf <= 0:
+        return PROGRESS_CAP
+    total = duration / rtf
+    if total <= 0:
+        return PROGRESS_CAP
+    return max(0, min(PROGRESS_CAP, int(100 * elapsed / total)))
+
+
+def _wav_duration(path: Path) -> float:
+    """读 16k 单声道 wav 的时长；读不出来就返回 0（进度直接按封顶值走）。"""
+    try:
+        with wave.open(str(path), "rb") as w:
+            return w.getnframes() / float(w.getframerate() or 1)
+    except (OSError, EOFError, wave.Error):
+        return 0.0
+
 
 
 def prompt_to_hotwords(prompt: str, limit: int = DEFAULT_HOTWORD_LIMIT) -> list[str]:
@@ -115,7 +143,7 @@ def run_phonon(video_path: Path, config: dict, prompt_text: str = "",
     if progress_dict is not None:
         progress_dict["percent"] = 0
     if progress_callback:
-        progress_callback(2, None)  # 只报"已开始"，不伪造百分比
+        progress_callback(2, None)  # 先报"已开始"，之后按耗时估算推进
 
     try:
         fermion = find_fermion()
@@ -134,8 +162,25 @@ def run_phonon(video_path: Path, config: dict, prompt_text: str = "",
 
         thread_desc = threads if threads > 0 else "自动"
         print(f"[run_phonon] 跑 {model}（热词 {len(hotwords)} 个，线程 {thread_desc}）...")
-        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
-                              errors="replace", env=env)
+        # fermion 不吐中间进度：放到后台线程跑，主线程按音频时长估算百分比，
+        # 否则前端在整段转写期间一直停在"已开始"。
+        duration = _wav_duration(wav_path)
+        estimated_total = duration / PHONON_RTF if duration > 0 else 0.0
+        started = time.monotonic()
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            future = executor.submit(
+                subprocess.run, cmd, capture_output=True, text=True,
+                encoding="utf-8", errors="replace", env=env)
+            while not future.done():
+                elapsed = time.monotonic() - started
+                percent = estimate_percent(elapsed, duration)
+                eta = max(0.0, estimated_total - elapsed) if estimated_total else None
+                if progress_dict is not None:
+                    progress_dict["percent"] = percent
+                if progress_callback:
+                    progress_callback(percent, eta)
+                time.sleep(1)
+            proc = future.result()
         if proc.returncode != 0:
             raise RuntimeError(
                 f"{model} 转写失败（exit {proc.returncode}）:\n{proc.stderr.strip()[-800:]}")

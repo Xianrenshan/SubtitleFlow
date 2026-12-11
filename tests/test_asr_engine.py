@@ -136,7 +136,8 @@ def test_run_phonon_builds_command_with_json_hotwords_threads_and_hf_mirror(monk
     assert fermion_cmd[fermion_cmd.index("--threads") + 1] == "4"
     assert calls[1]["kwargs"]["env"]["HF_ENDPOINT"] == "https://hf-mirror.com"
 
-    assert reported == [2, 100], "只允许报开始与结束，不伪造中间百分比"
+    assert reported[0] == 2 and reported[-1] == 100, "必须以已开始开头、以 100 收尾"
+    assert reported == sorted(reported), "进度不允许回退"
     assert progress["percent"] == 100
 
 
@@ -169,3 +170,28 @@ def test_temp_wav_is_removed_on_success_and_failure(monkeypatch, tmp_path):
 
         assert Path(calls[0]["cmd"][-1]).exists() is False, "16k 临时音轨必须在 finally 里删掉"
         assert list(out_dir.glob("temp_*_phonon16k.wav")) == []
+
+
+def test_estimate_percent_advances_and_caps_at_90():
+    # 100 秒音频按 14 倍速估算，总耗时约 7.14 秒
+    assert asr_phonon.estimate_percent(0, 100) == 0
+    halfway = asr_phonon.estimate_percent(100 / asr_phonon.PHONON_RTF / 2, 100)
+    assert 48 <= halfway <= 51, "过半时应在 50% 附近"
+    assert asr_phonon.estimate_percent(100, 100) == 90, "超时后封顶 90%，不许假装 99%"
+    assert asr_phonon.estimate_percent(1, 0) == 90, "时长未知时直接封顶"
+
+
+def test_wav_duration_reads_real_file_and_tolerates_garbage(tmp_path):
+    import wave
+
+    good = tmp_path / "good.wav"
+    with wave.open(str(good), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(16000)
+        w.writeframes(b"\x00\x00" * 16000 * 3)
+    assert abs(asr_phonon._wav_duration(good) - 3.0) < 0.01
+
+    bad = tmp_path / "bad.wav"
+    bad.write_bytes(b"RIFF")
+    assert asr_phonon._wav_duration(bad) == 0.0
