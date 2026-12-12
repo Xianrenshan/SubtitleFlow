@@ -232,6 +232,11 @@
   - `uploads/covers/<task_id><ext>` —— 已绑定，固定名，重复补封面即覆盖；
   - `uploads/covers/pending/` —— 未匹配池；
   - `uploads/covers/staging/<batch_id>/` —— 上传暂存，确认后清空。
+- **物理名与展示名分离**：磁盘上只出现服务端生成的 ASCII 物理名（`staging` 下 `<序号>_<uuid8><ext>`、
+  `pending` 下 `<uuid12><ext>`），用户原始文件名一律存同目录 `meta.json`，永不参与路径拼接
+  （标题里的 `...`/引号/全角字符因此不会触发路径校验，也不会被截断）。
+- **池子与暂存条目以物理名为 URL 标识**（`/api/covers/pending/<物理名>/preview|download`）；
+  界面展示与下载文件名用 `meta.json` 里的原名，meta 缺失时回退物理名。
 - **重新制作 / 派活不清封面**（它们只清 `output/<task_id>/` 与本阶段产物键）。
 - **删除任务清封面**：`_delete_task_files` 连带删 `cover_path` 指向的文件；
   「一键清理」复用同一函数，自动生效。

@@ -73,7 +73,7 @@
       <div v-for="cover in pendingCovers" :key="cover.name" class="pending-cover-item">
         <img class="cover-thumb" :src="'/api/covers/pending/' + encodeURIComponent(cover.name) + '/preview'" :alt="cover.name" />
         <div class="pending-cover-info">
-          <div class="pending-cover-name" :title="cover.name">{{ cover.name }}</div>
+          <div class="pending-cover-name" :title="cover.display_name">{{ cover.display_name }}</div>
           <div class="pending-cover-actions">
             <el-select v-model="pendingBindTarget[cover.name]" filterable placeholder="绑定到..." size="small" style="width: 160px;">
               <el-option v-for="t in coverTaskOptions" :key="t.task_id" :label="t.original_filename || t.task_id" :value="t.task_id" />
