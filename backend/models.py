@@ -46,6 +46,7 @@ class TaskDB(Base):
     batch_id = Column(String, nullable=True)  # 🆕 批次标识：同一次提交的任务共享，供刷新后还原完整批次
     phase = Column(String, default="full")  # 🆕 本次要跑的阶段：asr / translate / burn / full，缺省（含 NULL 历史行）即 full
     run_group_id = Column(String, nullable=True)  # 🆕 执行组号：入队时写，自动模式=batch_id，派活=新 uuid，供刷新还原整组
+    cover_path = Column(String, nullable=True)  # 封面图绝对路径（用户素材，不参与流水线与状态机）
 
 
 class TaskResponse(BaseModel):
@@ -65,6 +66,7 @@ class TaskResponse(BaseModel):
     output_zh_srt: str | None = None
     output_en_srt: str | None = None
     output_meta: str | None = None
+    cover_path: str | None = None
 
     class Config:
         from_attributes = True

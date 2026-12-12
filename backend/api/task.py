@@ -26,6 +26,7 @@ async def task_status(task_id: str):
         output_zh_srt=task.output_zh_srt,
         output_en_srt=task.output_en_srt,
         output_meta=task.output_meta,
+        cover_path=task.cover_path,
     )
     if task.status == TaskStatus.SUCCESS:
         resp.download_urls = {

@@ -7,6 +7,7 @@ import { useConfig } from './modules/useConfig.js';
 import { useUpload } from './modules/useUpload.js';
 import { useHistory } from './modules/useHistory.js';
 import { useCrop } from './modules/useCrop.js';
+import { useCover } from './modules/useCover.js';
 
 const { ref, reactive, onMounted, onUnmounted, defineAsyncComponent, provide, inject, watch, computed } = window.Vue;
 
@@ -198,6 +199,8 @@ const app = window.Vue.createApp({
 
         const historyModule = useHistory();
         const cropModule = useCrop(historyModule.fetchHistory, historyModule.historyTasks);
+        // 封面补传：只写 cover_path，与状态机解耦（契约 docs/product-contracts.md「封面」）
+        const coverModule = useCover(historyModule.fetchHistory);
 
         const { fetchHistory } = historyModule;
 
@@ -256,6 +259,9 @@ const app = window.Vue.createApp({
         watch(activeTab, (tab) => {
             if (tab === 'history') {
                 fetchHistory();
+                // 未匹配封面池与手动绑定候选都不依赖弹窗：切到历史页就拉一次，否则刷新后看不见
+                coverModule.fetchPendingCovers();
+                coverModule.fetchCoverTaskOptions();
                 if (!historyTimer) historyTimer = setInterval(fetchHistory, 5000);
             } else if (historyTimer) {
                 clearInterval(historyTimer);
@@ -279,7 +285,8 @@ const app = window.Vue.createApp({
             ...configModule,
             ...uploadModule,
             ...historyModule,
-            ...cropModule
+            ...cropModule,
+            ...coverModule
         };
 
         // 修复 resetMain 对 uploadModule 的引用

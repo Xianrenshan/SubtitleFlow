@@ -3,6 +3,7 @@
     <el-radio-group v-model="historyFilter.status" @change="fetchHistory" class="history-status-tabs" size="small"> <el-radio-button label="">全部</el-radio-button> <el-radio-button label="pending">准备中</el-radio-button> <el-radio-button label="processing">处理中</el-radio-button> <el-radio-button label="uploaded">已上传</el-radio-button> <el-radio-button label="asr_done">识别完成</el-radio-button> <el-radio-button label="translated">翻译完成</el-radio-button> <el-radio-button label="success">成功</el-radio-button> <el-radio-button label="failed">失败</el-radio-button> <el-radio-button label="cancelled">已取消</el-radio-button> </el-radio-group>
     <el-input v-model="historyFilter.search" placeholder="搜索文件名..." clearable @input="onSearchInput" @clear="fetchHistory" class="history-search-input" />
     <el-button @click="fetchHistory" type="primary" plain>刷新</el-button>
+    <el-button @click="openCoverDialog" type="primary" plain>🖼 封面</el-button>
     <el-checkbox :model-value="isAllSelected" @change="toggleSelectAll" :disabled="historyTasks.length === 0">全选（活跃中不可选）</el-checkbox>
     <el-popconfirm title="确定清除所有已完成和失败的任务？" @confirm="cleanupCompleted"> <template #reference> <el-button type="danger" plain>一键清理</el-button> </template> </el-popconfirm>
   </div>
@@ -17,6 +18,11 @@
   </div>
   <div class="history-grid">
     <div v-for="item in filteredHistoryTasks" :key="item.task_id" class="history-card">
+      <!-- 封面缩略图：活跃三态不显示（与"活跃态不显示下载"同一口径） -->
+      <div class="card-cover" v-if="!isActiveStatus(item.status)">
+        <img v-if="item.cover_path" class="cover-thumb" :src="'/api/cover/' + item.task_id + '/preview?v=' + encodeURIComponent(item.updated_at || '')" :alt="item.original_filename" />
+        <div v-else class="cover-missing">缺封面</div>
+      </div>
       <div class="card-header">
         <el-checkbox :model-value="selectedIds.includes(item.task_id)" :disabled="isActiveStatus(item.status)" @change="(v) => toggleSelect(item, v)" />
         <div class="card-filename" :title="item.original_filename"> {{ item.original_filename || item.task_id }} </div>
@@ -30,6 +36,7 @@
           <el-button size="small" @click="downloadHistoryFile(item.task_id, 'zh_srt')" v-if="item.output_zh_srt">🇨🇳 中字</el-button>
           <el-button size="small" @click="downloadHistoryFile(item.task_id, 'en_srt')" v-if="item.output_en_srt">🇬🇧 英字</el-button>
           <el-button size="small" @click="downloadHistoryFile(item.task_id, 'meta')" v-if="item.output_meta">📄 元数据</el-button>
+          <el-button size="small" @click="downloadHistoryFile(item.task_id, 'cover')" v-if="item.cover_path">🖼 封面</el-button>
           <el-button size="small" type="primary" plain @click="openCropDialog(item.task_id)" v-if="item.status === 'success'">✂️ 裁剪</el-button>
         </template>
         <el-button size="small" type="warning" plain @click="reprocessTask(item.task_id)" v-if="item.status === 'success' || item.status === 'failed' || item.status === 'cancelled'"> 重新制作 </el-button>
@@ -54,4 +61,71 @@
     </div>
     <div v-if="filteredHistoryTasks.length === 0" style="grid-column: 1/-1; text-align: center; padding: 40px; color: var(--text-secondary);"> 暂无历史任务 </div>
   </div>
+
+  <!-- 未匹配封面池：保留原文件名，可下载、可手动绑定，不随任务删除消失 -->
+  <div v-if="pendingCovers.length > 0" style="margin-top: 16px; border-top: 1px solid var(--border); padding-top: 16px;">
+    <div class="history-toolbar" style="margin-bottom: 12px;">
+      <strong style="font-size: 14px;">未匹配封面（{{ pendingCovers.length }}）</strong>
+      <span style="font-size: 12px; color: var(--text-secondary);">没对上任何任务：可下载，也可手动绑定到某个视频</span>
+      <el-button size="small" text @click="fetchPendingCovers">刷新</el-button>
+    </div>
+    <div class="pending-cover-grid">
+      <div v-for="cover in pendingCovers" :key="cover.name" class="pending-cover-item">
+        <img class="cover-thumb" :src="'/api/covers/pending/' + encodeURIComponent(cover.name) + '/preview'" :alt="cover.name" />
+        <div class="pending-cover-info">
+          <div class="pending-cover-name" :title="cover.name">{{ cover.name }}</div>
+          <div class="pending-cover-actions">
+            <el-select v-model="pendingBindTarget[cover.name]" filterable placeholder="绑定到..." size="small" style="width: 160px;">
+              <el-option v-for="t in coverTaskOptions" :key="t.task_id" :label="t.original_filename || t.task_id" :value="t.task_id" />
+            </el-select>
+            <el-button size="small" type="primary" plain @click="bindPendingCover(cover.name)">绑定</el-button>
+            <el-button size="small" @click="downloadPendingCover(cover.name)">下载</el-button>
+            <el-button size="small" type="danger" text @click="deletePendingCover(cover.name)">删除</el-button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 批量补封面：先匹配预览，勾选后确认才落库 -->
+  <el-dialog v-model="coverDialogVisible" title="批量补封面" width="780px">
+    <div style="font-size: 13px; color: var(--text-secondary); line-height: 1.7; margin-bottom: 12px;">
+      选择封面图片（可多选），系统按「视频ID → 同名 → 相似」匹配任务；<strong>确认绑定后才写入</strong>，未匹配的封面会存进「未匹配封面」池。
+    </div>
+    <el-upload v-model:file-list="coverUploadList" :auto-upload="false" multiple accept=".jpg,.jpeg,.png,.webp,.bmp,.gif" drag>
+      <div style="padding: 12px; font-size: 13px; color: var(--text-secondary);">把封面图拖到这里，或点击选择文件</div>
+    </el-upload>
+    <div style="margin: 12px 0;">
+      <el-button type="primary" :loading="coverUploading" @click="uploadCovers">开始匹配</el-button>
+    </div>
+    <template v-if="coverMatchResult">
+      <el-table :data="coverMatchResult.items" size="small" style="width: 100%;">
+        <el-table-column label="绑定" width="60">
+          <template #default="{ $index }">
+            <el-checkbox :model-value="coverChecked.includes($index)" @change="(v) => toggleCoverCheck($index, v)" />
+          </template>
+        </el-table-column>
+        <el-table-column prop="display_name" label="封面文件名" show-overflow-tooltip />
+        <el-table-column prop="task_filename" label="目标视频" show-overflow-tooltip />
+        <el-table-column label="依据" width="130">
+          <template #default="{ row }">
+            <el-tag size="small" :type="row.method === 'similarity' ? 'warning' : 'success'">{{ coverMethodText(row) }}</el-tag>
+            <span v-if="row.note" style="font-size: 11px; color: var(--text-secondary);"> {{ row.note }}</span>
+          </template>
+        </el-table-column>
+      </el-table>
+      <div v-if="coverMatchResult.unmatched.length > 0" style="margin-top: 10px; font-size: 12px; color: var(--text-secondary);">
+        未匹配 {{ coverMatchResult.unmatched.length }} 张，确认后存入「未匹配封面」：{{ coverMatchResult.unmatched.map(u => u.display_name).join('、') }}
+      </div>
+      <div v-else-if="coverMatchResult.items.length === 0" style="margin-top: 10px; font-size: 12px; color: var(--text-secondary);">
+        没有匹配到任何任务，确认后全部进入「未匹配封面」。
+      </div>
+    </template>
+    <template #footer>
+      <span class="dialog-footer">
+        <el-button @click="coverDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="coverConfirming" :disabled="!coverMatchResult" @click="confirmCovers">确认绑定 {{ coverCheckedCount }} 张</el-button>
+      </span>
+    </template>
+  </el-dialog>
 </div>

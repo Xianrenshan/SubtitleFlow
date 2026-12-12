@@ -18,6 +18,7 @@ async def init_db():
             "ALTER TABLE tasks ADD COLUMN batch_id VARCHAR",
             "ALTER TABLE tasks ADD COLUMN phase VARCHAR",
             "ALTER TABLE tasks ADD COLUMN run_group_id VARCHAR",
+            "ALTER TABLE tasks ADD COLUMN cover_path VARCHAR",
         ):
             try:
                 await conn.execute(text(col_sql))

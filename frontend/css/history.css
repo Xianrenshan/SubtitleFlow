@@ -20,6 +20,17 @@
 .crop-item { display: flex; justify-content: space-between; align-items: center; background: var(--bg-secondary); padding: 10px 12px; border-radius: var(--radius-md); font-size: 13px; border: 1px solid var(--border); }
 .crop-info { display: flex; align-items: center; gap: 10px; }
 
+/* Cover thumbnails & unmatched pool */
+.history-card .card-cover { margin-bottom: 12px; }
+.cover-thumb { width: 96px; height: 54px; object-fit: cover; border-radius: var(--radius-md); border: 1px solid var(--border); display: block; background: var(--bg-secondary); }
+.cover-missing { width: 96px; height: 54px; display: flex; align-items: center; justify-content: center; font-size: 12px; color: var(--text-secondary); border: 1px dashed var(--border-strong); border-radius: var(--radius-md); }
+.pending-cover-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 12px; }
+.pending-cover-item { display: flex; gap: 12px; align-items: flex-start; background: var(--bg-secondary); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 12px; }
+.pending-cover-info { flex: 1; min-width: 0; }
+.pending-cover-name { font-size: 13px; font-weight: 600; color: var(--text-primary); word-break: break-all; margin-bottom: 8px; }
+.pending-cover-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.pending-cover-actions .el-button { margin-left: 0; }
+
 /* Responsive layout adjustments for tablet & mobile views */
 @media (max-width: 1024px) {
   .history-grid { grid-template-columns: 1fr; }

@@ -1,3 +1,4 @@
+import mimetypes
 import re
 from pathlib import Path
 from fastapi import APIRouter, HTTPException
@@ -63,6 +64,7 @@ async def download_file(task_id: str, file_type: str):
         "zh_srt": task.output_zh_srt,
         "en_srt": task.output_en_srt,
         "meta": task.output_meta,
+        "cover": task.cover_path,
     }
     file_path = type_map.get(file_type)
     if not file_path or not Path(file_path).exists():
@@ -80,11 +82,20 @@ async def download_file(task_id: str, file_type: str):
         download_filename = f"{stem}_en.txt"
     elif file_type == "meta":
         download_filename = f"{stem}_meta.json"
+    elif file_type == "cover":
+        download_filename = f"{stem}_cover{Path(file_path).suffix}"
     else:
         download_filename = Path(file_path).name
+
+    if file_type in ("zh_srt", "en_srt"):
+        media_type = "text/plain; charset=utf-8"
+    elif file_type == "cover":
+        media_type = mimetypes.guess_type(file_path)[0] or "application/octet-stream"
+    else:
+        media_type = None
 
     return FileResponse(
         file_path,
         filename=download_filename,
-        media_type="text/plain; charset=utf-8" if file_type in ("zh_srt", "en_srt") else None
+        media_type=media_type
     )

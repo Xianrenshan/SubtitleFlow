@@ -34,6 +34,10 @@ def _delete_task_files(task):
     if output_dir.exists():
         shutil.rmtree(output_dir, ignore_errors=True)
 
+    # 删除封面（用户素材存 uploads/covers/<task_id><ext>，不在 output 下）
+    if task.cover_path:
+        Path(task.cover_path).unlink(missing_ok=True)
+
 
 async def _stop_task(task) -> None:
     """对运行中的任务触发停止（置状态 + 通知流水线事件），契约见
@@ -75,6 +79,7 @@ async def list_tasks(
                 "batch_id": t.batch_id,
                 "phase": t.phase,
                 "run_group_id": t.run_group_id,
+                "cover_path": t.cover_path,
             }
             for t in tasks
         ]
