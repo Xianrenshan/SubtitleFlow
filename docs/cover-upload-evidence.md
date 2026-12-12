@@ -232,4 +232,25 @@ preview_bare=404
 
 ## E6 提交状态
 
-见本文件末尾「提交记录」一节（提交后补录）。
+命令：
+
+```bash
+git log --oneline -1
+git status --short
+```
+
+输出：
+
+```text
+e30f2b3 封面：历史页批量补传封面并按视频ID匹配
+----- git status --short -----
+（空）
+```
+
+结论：功能提交为 `e30f2b3`，工作区干净（`git status --short` 无输出）。
+提交前已核对 `git status --short` 的暂存清单只含本轮 16 个文件，
+**没有** `config.json` / `uploads/` / `output/` / `tasks.db`；未 push。
+
+> 说明：本节的原始输出只能在提交之后录得，因此 E6 由一条紧随其后的纯文档提交补录；
+> 代码与测试都在 `e30f2b3` 这一个提交里。
+
