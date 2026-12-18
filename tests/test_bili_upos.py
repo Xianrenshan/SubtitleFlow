@@ -275,6 +275,12 @@ def test_upload_chunks_raises_when_merge_is_not_ok(tmp_path, finish_body, expect
     assert expected in str(excinfo.value)
 
 
+def test_part_etag_falls_back_to_hardcoded_value():
+    """响应头与响应体都没 etag 时兜底返回 "etag"（biliup 同款），不返回空串。"""
+    assert client._part_etag(FakeResponse({"OK": 1})) == "etag"
+    assert client._part_etag(FakeResponse(None)) == "etag"
+
+
 # ==================== 投稿 filename 与 add/v3 兜底 ====================
 
 def test_archive_filename_uses_upos_basename_without_extension():

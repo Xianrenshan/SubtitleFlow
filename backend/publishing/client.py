@@ -486,17 +486,20 @@ def upload_chunks(sess: requests.Session, pre: dict, file_path: str, *,
 
 
 def _part_etag(resp: requests.Response) -> str:
-    """分片 eTag：优先响应头（带引号，原样交给合并），没有再从 JSON 体里找。"""
+    """分片 eTag：优先响应头（带引号，原样交给合并），没有再从 JSON 体里找。
+
+    都拿不到时兜底返回 `"etag"`（biliup 硬编码同款），不要交空串去合并。
+    """
     etag = resp.headers.get("ETag") or resp.headers.get("etag") or ""
     if etag:
         return str(etag)
     try:
         body = resp.json()
     except ValueError:
-        return ""
+        return "etag"
     if not isinstance(body, dict):
-        return ""
-    return str(body.get("etag") or body.get("eTag") or "")
+        return "etag"
+    return str(body.get("etag") or body.get("eTag") or "etag")
 
 
 def submit_archive(sess: requests.Session, payload: dict) -> dict:
