@@ -251,7 +251,8 @@ def time_str_to_seconds(time_str):
 def burn_video_with_progress(video_in, ass_in, logo_in, video_out, total_duration, ffmpeg_path,
                              preview_mode=False, preview_duration=30, progress_callback=None,
                              intro_path=None, video_width=1920, video_height=1080,
-                             maxrate_bps=None, bufsize_bps=None, cancel_check=None):
+                             maxrate_bps=None, bufsize_bps=None, cancel_check=None,
+                             preset="medium"):
     print("\n🚀 开始压制与合并处理...")
     ass_path_clean = str(Path(ass_in).as_posix()).replace(":", "\:")
 
@@ -294,7 +295,7 @@ def burn_video_with_progress(video_in, ass_in, logo_in, video_out, total_duratio
         ])
 
     cmd.extend([
-        "-c:v", "libx264", "-preset", "medium", "-crf", "20"
+        "-c:v", "libx264", "-preset", preset, "-crf", "20"
     ])
 
     # 动态限制最大输出比特率，避免体积无节制虚增
