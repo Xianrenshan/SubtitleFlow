@@ -602,12 +602,60 @@ def list_seasons(sess: requests.Session) -> list[dict]:
     return normalize_seasons(data)
 
 
-def add_to_season(sess: requests.Session, aid: int, cid: int, season_id: int) -> None:
-    """把已投稿稿件加进合集：`add/v3` 不认 season_id 时的兜底路径。"""
+def add_to_season(sess: requests.Session, aid: int, cid: int, season_id: int,
+                  title: str) -> None:
+    """把已投稿稿件加进合集（2026-12 实测的两步路径）。
+
+    1. `GET /x2/creative/web/season?id=<season_id>` 取小节 ID：合集可能 `no_section=1`，
+       但仍有一个小节且 `id != 0`；**不能传 0，传 0 会假成功**（返回 code=0 但没加进去）。
+    2. `POST /season/section/episodes/add?csrf=...`，body 是 JSON：
+       `{"sectionId": <小节id>, "episodes": [{title, aid, cid, ...}]}`。
+       csrf 走 query，不放 body。
+
+    `code == 20080` 表示稿件已在该合集里，按成功处理（重复调用幂等）。
+    """
     aid, cid, season_id = _as_int(aid), _as_int(cid), _as_int(season_id)
+    title = (title or "").strip()
     if not aid or not cid or not season_id:
         raise BiliAPIError(-1, f"加入合集参数不完整: aid={aid} cid={cid} season_id={season_id}")
-    _request_json(sess, "POST", f"{BILI_MEMBER}/x2/creative/web/season/section/episodes/add",
-                  data={"aid": aid, "cid": cid, "season_id": season_id,
-                        "csrf": _csrf(sess)})
+    if not title:
+        raise BiliAPIError(-1, f"加入合集缺少稿件标题: season_id={season_id}")
+
+    detail = _request_json(sess, "GET", f"{BILI_MEMBER}/x2/creative/web/season",
+                           params={"id": season_id})
+    group = detail.get("sections") if isinstance(detail, dict) else None
+    if isinstance(group, dict):
+        group = group.get("sections")
+    first = group[0] if isinstance(group, list) and group else None
+    section_id = _as_int(first.get("id")) if isinstance(first, dict) else None
+    if not section_id:
+        raise BiliAPIError(-1, f"合集 season_id={season_id} 没有可添加的小节，无法加入合集")
+
+    payload = {"sectionId": section_id, "episodes": [{
+        "title": title,
+        "aid": aid,
+        "cid": cid,
+        "charging_pay": 0,
+        "member_first": 0,
+        "limited_free": False,
+    }]}
+    resp = sess.request(
+        "POST", f"{BILI_MEMBER}/x2/creative/web/season/section/episodes/add",
+        params={"csrf": _csrf(sess)}, json=payload, timeout=DEFAULT_TIMEOUT,
+        headers={"Referer": "https://member.bilibili.com/platform/upload-manager/ep"},
+    )
+    try:
+        body = resp.json()
+    except ValueError:
+        raise BiliAPIError(-1, f"HTTP {resp.status_code}: {resp.text[:200]}", resp.status_code)
+    if not isinstance(body, dict):
+        raise BiliAPIError(-1, f"返回体不是对象: {str(body)[:200]}", resp.status_code)
+    code = body.get("code", 0)
+    try:
+        code_int = int(code)
+    except (TypeError, ValueError):
+        code_int = None
+    if code_int in (0, 20080):   # 20080 = 稿件已在该合集里，等价成功
+        return
+    raise BiliAPIError(code, body.get("message") or body.get("msg") or "", resp.status_code)
 

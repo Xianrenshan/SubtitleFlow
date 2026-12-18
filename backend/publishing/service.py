@@ -149,7 +149,7 @@ async def run_publish(publish_id: str, source_url: str, copyright: int | None = 
         if season_id:
             try:
                 await asyncio.to_thread(client.add_to_season, sess, result.get("aid"),
-                                        submitted_cid, season_id)
+                                        submitted_cid, season_id, record.title)
                 print(f"[publish] 合集 season_id={season_id} 追加结果: 成功 ({publish_id[:8]})")
             except Exception as exc:  # 合集失败不推翻投稿：status 保持 submitted
                 message = exc.user_message() if isinstance(exc, client.BiliAPIError) else str(exc)

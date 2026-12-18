@@ -441,14 +441,14 @@ def test_run_publish_always_adds_to_season_after_submit(monkeypatch, tmp_path):
     updates = _prepare_run_publish(monkeypatch, tmp_path, season_id=2468)
     calls = []
 
-    def fake_add(sess, aid, cid, season_id):
-        calls.append((aid, cid, season_id))
+    def fake_add(sess, aid, cid, season_id, title):
+        calls.append((aid, cid, season_id, title))
 
     monkeypatch.setattr(publish_service.client, "add_to_season", fake_add)
 
     asyncio.run(publish_service.run_publish("pid-1", "https://www.youtube.com/watch?v=dQw4w9WgXcQ"))
 
-    assert calls == [(111, 222, 2468)], "season_id 存在时必须调用 add_to_season"
+    assert calls == [(111, 222, 2468, "耐克回不去了")], "season_id 存在时必须带标题调用 add_to_season"
     assert updates[-1]["status"] == "submitted"
     assert "error_message" not in updates[-1]
 
@@ -457,7 +457,7 @@ def test_run_publish_keeps_submitted_when_add_to_season_fails(monkeypatch, tmp_p
     """加入合集失败只写 error_message：status 仍为 submitted，投稿结果不推翻。"""
     updates = _prepare_run_publish(monkeypatch, tmp_path, season_id=2468)
 
-    def fake_add(sess, aid, cid, season_id):
+    def fake_add(sess, aid, cid, season_id, title):
         raise client.BiliAPIError(20001, "合集不存在")
 
     monkeypatch.setattr(publish_service.client, "add_to_season", fake_add)
@@ -471,3 +471,89 @@ def test_run_publish_keeps_submitted_when_add_to_season_fails(monkeypatch, tmp_p
     assert merged["bvid"] == "BV1xx411c7mD"
     assert "加入合集失败" in merged["error_message"]
     assert "20001" in merged["error_message"]
+
+
+# ==================== 合集：取小节 ID + JSON body ====================
+
+SEASON_DETAIL_OK = {"code": 0, "data": {
+    "season": {"id": 2468}, "no_section": 1,
+    "sections": {"sections": [{"id": 77, "type": 1}]},
+}}
+
+
+def _season_session(post_body):
+    def handler(method, url, kwargs):
+        if method == "GET":
+            return FakeResponse(SEASON_DETAIL_OK)
+        return FakeResponse(post_body)
+
+    sess = FakeSession(handler)
+    sess.cookies = {"bili_jct": "jct-token"}
+    return sess
+
+
+def test_add_to_season_uses_first_section_id_and_json_body():
+    """小节 ID 必须从合集详情里取；POST body 是 sectionId + episodes，csrf 放 query。"""
+    sess = _season_session({"code": 0, "message": "0"})
+
+    client.add_to_season(sess, 111, 222, 2468, "耐克回不去了")
+
+    get_call, post_call = sess.calls
+    assert get_call["method"] == "GET"
+    assert get_call["url"] == "https://member.bilibili.com/x2/creative/web/season"
+    assert get_call["params"] == {"id": 2468}
+
+    assert post_call["method"] == "POST"
+    assert post_call["url"] == ("https://member.bilibili.com/x2/creative/web/"
+                                "season/section/episodes/add")
+    assert post_call["params"] == {"csrf": "jct-token"}, "csrf 必须在 query 里"
+    assert post_call["headers"]["Referer"] == \
+        "https://member.bilibili.com/platform/upload-manager/ep"
+    assert post_call["json"] == {
+        "sectionId": 77,
+        "episodes": [{
+            "title": "耐克回不去了",
+            "aid": 111,
+            "cid": 222,
+            "charging_pay": 0,
+            "member_first": 0,
+            "limited_free": False,
+        }],
+    }
+    assert "csrf" not in post_call["json"]
+
+
+def test_add_to_season_treats_code_20080_as_success():
+    """20080 是「稿件已在该合集里」，重复调用必须当成功，不能再报失败。"""
+    sess = _season_session({"code": 20080, "message": "该稿件已在该合集中"})
+
+    client.add_to_season(sess, 111, 222, 2468, "耐克回不去了")   # 不抛即通过
+
+    assert len(sess.calls) == 2
+
+
+@pytest.mark.parametrize("sections", [{"sections": []}, {}, []])
+def test_add_to_season_raises_when_season_has_no_section(sections):
+    """sections 为空时报错说明无法加入：绝不传 0（传 0 会假成功）。"""
+    def handler(method, url, kwargs):
+        return FakeResponse({"code": 0, "data": {"sections": sections}})
+
+    sess = FakeSession(handler)
+    sess.cookies = {"bili_jct": "jct-token"}
+
+    with pytest.raises(client.BiliAPIError) as excinfo:
+        client.add_to_season(sess, 111, 222, 2468, "耐克回不去了")
+
+    assert "小节" in excinfo.value.message
+    assert [call["method"] for call in sess.calls] == ["GET"], "取不到小节就不该发 POST"
+
+
+def test_add_to_season_raises_on_other_codes():
+    """其余 code 原样抛 BiliAPIError，不吞、不改写成含糊文案。"""
+    sess = _season_session({"code": 20001, "message": "合集不存在"})
+
+    with pytest.raises(client.BiliAPIError) as excinfo:
+        client.add_to_season(sess, 111, 222, 2468, "耐克回不去了")
+
+    assert excinfo.value.code == 20001
+    assert "合集不存在" in excinfo.value.user_message()
