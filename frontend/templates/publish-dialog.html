@@ -70,16 +70,25 @@
         <el-input v-model="publishSummary" type="textarea" :rows="7" maxlength="2000" show-word-limit placeholder="简介" />
       </div>
 
-      <!-- 标签 -->
-      <div style="margin-bottom: 14px;" v-if="publishTags.length > 0">
-        <div style="font-size: 13px; font-weight: 600; margin-bottom: 6px;">建议标签</div>
-        <el-tag v-for="(tag, idx) in publishTags" :key="idx" size="small" style="margin: 0 6px 6px 0;">{{ tag }}</el-tag>
+      <!-- 标签（可增删，必填） -->
+      <div style="margin-bottom: 14px;">
+        <div style="font-size: 13px; font-weight: 600; margin-bottom: 6px;">标签（必填，1–10 个）</div>
+        <div v-if="publishTags.length > 0" style="margin-bottom: 6px;">
+          <el-tag v-for="tag in publishTags" :key="tag" size="small" closable style="margin: 0 6px 6px 0;"
+                  @close="removeTag(tag)">{{ tag }}</el-tag>
+        </div>
+        <el-input v-model="publishNewTag" size="small" maxlength="30" clearable
+                  placeholder="输入标签后回车添加" @keyup.enter="addTag(publishNewTag)" />
+        <div v-if="publishTagsError" style="font-size: 12px; color: var(--danger); margin-top: 4px;">
+          {{ publishTagsError }}
+        </div>
       </div>
 
       <!-- 分区 -->
       <div style="margin-bottom: 14px;">
         <div style="font-size: 13px; font-weight: 600; margin-bottom: 6px;">分区</div>
-        <el-select v-model="publishTid" filterable placeholder="选择投稿分区" style="width: 100%;">
+        <el-select v-model="publishTid" filterable clearable placeholder="选择投稿分区" style="width: 100%;"
+                   @change="rememberTid">
           <el-option-group v-for="part in biliPartitions" :key="part.tid" :label="part.name">
             <el-option v-for="sub in (part.sub && part.sub.length ? part.sub : [part])" :key="sub.tid" :label="sub.name" :value="sub.tid" />
           </el-option-group>
@@ -90,7 +99,7 @@
           {{ publishManualTidError }}
         </div>
         <div v-else-if="biliPartitions.length === 0" style="font-size: 12px; color: var(--text-secondary); margin-top: 4px;">
-          分区列表未加载（B站 只返回推荐分区），可直接填 tid；留空则在配置页的默认 tid 下投稿
+          分区表未加载（静态文件读取失败），可直接填 tid；留空则在配置页的默认 tid 下投稿
         </div>
       </div>
 

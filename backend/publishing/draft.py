@@ -16,6 +16,7 @@ TITLE_MIN_COUNT = 2
 TITLE_MAX_COUNT = 6
 TITLE_MAX_CHARS = 80
 SUMMARY_MAX_CHARS = 2000
+TAG_MIN_COUNT = 1
 TAGS_MAX_COUNT = 10
 TAGS_MAX_CHARS = 200
 
@@ -41,6 +42,30 @@ def parse_timecode(text: str) -> float:
     hours, minutes, rest = text.strip().split(":")
     seconds, millis = rest.split(",")
     return int(hours) * 3600 + int(minutes) * 60 + int(seconds) + int(millis) / 1000
+
+
+def validate_tags(tags, *, label: str = "tags_suggest", required: bool = False) -> list[str]:
+    """标签规则：最多 10 个、逗号拼接后 ≤200 字；`required=True` 时至少 1 个。
+
+    与前端 `usePublish.js` 的 `publishTagsError` 是同一套规则（标签在弹窗里可增删）：
+    前端提交前先拦，这里读 `tags_suggest` 时同样按这套规则标红，**改一处必须同步另一处**。
+    `required=False` 保留原行为：`tags_suggest` 是可选字段，不写到不报错。
+    """
+    if not isinstance(tags, list):
+        return [f"{label} 必须是数组"]
+    if any(not isinstance(tag, str) for tag in tags):
+        return [f"{label} 每一项必须是字符串"]
+
+    if required and sum(1 for tag in tags if tag.strip()) < TAG_MIN_COUNT:
+        return [f"{label} 至少填 {TAG_MIN_COUNT} 个"]
+
+    errors: list[str] = []
+    if len(tags) > TAGS_MAX_COUNT:
+        errors.append(f"{label} 最多 {TAGS_MAX_COUNT} 项，当前 {len(tags)} 项")
+    joined = ",".join(tag.strip() for tag in tags)
+    if len(joined) > TAGS_MAX_CHARS:
+        errors.append(f"{label} 逗号拼接后超过 {TAGS_MAX_CHARS} 字（当前 {len(joined)}）")
+    return errors
 
 
 def validate_publish_draft(data: dict) -> list[str]:
@@ -100,18 +125,7 @@ def validate_publish_draft(data: dict) -> list[str]:
 
     tags = data.get("tags_suggest")
     if tags is not None:
-        if not isinstance(tags, list):
-            errors.append("tags_suggest 必须是数组")
-        elif any(not isinstance(tag, str) for tag in tags):
-            errors.append("tags_suggest 每一项必须是字符串")
-        else:
-            if len(tags) > TAGS_MAX_COUNT:
-                errors.append(
-                    f"tags_suggest 最多 {TAGS_MAX_COUNT} 项，当前 {len(tags)} 项")
-            joined = ",".join(tag.strip() for tag in tags)
-            if len(joined) > TAGS_MAX_CHARS:
-                errors.append(
-                    f"tags_suggest 逗号拼接后超过 {TAGS_MAX_CHARS} 字（当前 {len(joined)}）")
+        errors.extend(validate_tags(tags))
 
     return errors
 

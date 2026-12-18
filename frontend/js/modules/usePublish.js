@@ -14,6 +14,15 @@ const { ref, computed, watch } = window.Vue;
 const TIMING_MIN_MS = 2 * 60 * 60 * 1000;
 const TIMING_MAX_MS = 15 * 24 * 60 * 60 * 1000;
 
+// 标签规则与 backend/publishing/draft.py: validate_tags 同一套（1–10 个，逗号拼接 ≤200 字），
+// 改一处必须同步另一处，否则弹窗放行的数据会在服务端文案校验里对不上。
+const TAG_MIN_COUNT = 1;
+const TAG_MAX_COUNT = 10;
+const TAG_MAX_CHARS = 200;
+
+// 分区记忆：只存最后一次选的子分区 tid，不新增配置键
+const LAST_TID_KEY = 'subtitleflow.bili.last_tid';
+
 // el-date-picker 的 value-format 产出本地时间字符串，这里也按本地时间解析（不当 UTC）
 const parseTiming = (value) => new Date(String(value || '').replace(/-/g, '/'));
 
@@ -42,7 +51,8 @@ export function usePublish() {
     const publishTitles = ref([]);           // 标题候选（radio）
     const publishTitle = ref('');            // 当前选中的标题（可编辑）
     const publishSummary = ref('');
-    const publishTags = ref([]);
+    const publishTags = ref([]);             // 标签（可增删，提交前按 TAG_* 规则校验）
+    const publishNewTag = ref('');           // 标签输入框的临时值
     const publishAds = ref([]);
 
     const publishVideoSource = ref('original'); // original / crop
@@ -56,7 +66,7 @@ export function usePublish() {
     const biliPartitions = ref([]);          // [{tid, name, sub: [{tid, name}]}]
     const biliPartitionsLoaded = ref(false);
     const publishTid = ref(null);            // 选中的分区 tid（null = 用配置默认值）
-    // B站 member 端 v2 只返回 5 条「推荐分区」，覆盖不到时用手动 tid；填了就以手动值为准
+    // 手动 tid 优先级最高：填了就以手动值为准（静态分区表覆盖不到时用）
     const publishManualTid = ref('');
     const publishProgress = ref(null);       // {publish_id, status, progress, bvid, error_message}
 
@@ -102,12 +112,45 @@ export function usePublish() {
         return publishTid.value || 0;
     });
 
+    // 标签校验：至少 1 个、最多 10 个、逗号拼接后 ≤200 字（规则同 backend/publishing/draft.py）
+    const publishTagsError = computed(() => {
+        const tags = publishTags.value.map(t => String(t).trim()).filter(Boolean);
+        if (tags.length < TAG_MIN_COUNT) return `至少填 ${TAG_MIN_COUNT} 个标签`;
+        if (tags.length > TAG_MAX_COUNT) return `标签最多 ${TAG_MAX_COUNT} 个（当前 ${tags.length} 个）`;
+        const joined = tags.join(',');
+        if (joined.length > TAG_MAX_CHARS) {
+            return `标签逗号拼接后不能超过 ${TAG_MAX_CHARS} 字（当前 ${joined.length} 字）`;
+        }
+        return '';
+    });
+
+    // 新增标签：去空白、去重；满 10 个时明确提示，不静默吞掉
+    const addTag = (text) => {
+        const tag = String(text || '').trim();
+        if (!tag) return;
+        if (publishTags.value.includes(tag)) {
+            publishNewTag.value = '';
+            return;
+        }
+        if (publishTags.value.length >= TAG_MAX_COUNT) {
+            window.ElementPlus.ElMessage.warning(`标签最多 ${TAG_MAX_COUNT} 个`);
+            return;
+        }
+        publishTags.value.push(tag);
+        publishNewTag.value = '';
+    };
+
+    const removeTag = (tag) => {
+        publishTags.value = publishTags.value.filter(t => t !== tag);
+    };
+
     const publishCanSubmit = computed(() =>
         publishHasDraft.value
         && !!publishTitle.value.trim()
         && publishVideoReady.value
         && !publishTimingError.value
         && !publishManualTidError.value
+        && !publishTagsError.value
         && !publishSubmitting.value);
 
     const publishProgressText = computed(() => {
@@ -143,6 +186,26 @@ export function usePublish() {
         if (!visible) clearTimingClock();
     });
 
+    // 记住上次「手动」选的分区（localStorage，不新增配置键）。
+    // 只在用户改动下拉时写入，程序回填的默认值不算「上次选择」，否则改 bili.default_tid 会永久失效。
+    const rememberTid = (tid) => {
+        if (!tid) return;
+        try {
+            localStorage.setItem(LAST_TID_KEY, String(tid));
+        } catch (e) {
+            // 隐私模式等场景写不进去，不影响投稿
+        }
+    };
+
+    const readRememberedTid = () => {
+        try {
+            const raw = localStorage.getItem(LAST_TID_KEY) || '';
+            return /^\d+$/.test(raw) && Number(raw) > 0 ? Number(raw) : null;
+        } catch (e) {
+            return null;
+        }
+    };
+
     const resetPublishState = () => {
         clearPublishPolling();
         clearTimingClock();
@@ -152,6 +215,7 @@ export function usePublish() {
         publishTitle.value = '';
         publishSummary.value = '';
         publishTags.value = [];
+        publishNewTag.value = '';
         publishAds.value = [];
         publishVideoSource.value = 'original';
         publishCropId.value = '';
@@ -192,12 +256,15 @@ export function usePublish() {
             publishTitles.value = titles.filter(t => typeof t === 'string' && t.trim());
             publishTitle.value = publishTitles.value[0] || '';
             publishSummary.value = (draft && typeof draft.summary === 'string') ? draft.summary : '';
-            publishTags.value = (draft && Array.isArray(draft.tags_suggest)) ? draft.tags_suggest : [];
+            publishTags.value = (draft && Array.isArray(draft.tags_suggest))
+                ? draft.tags_suggest.filter(t => typeof t === 'string' && t.trim())
+                : [];
             publishAds.value = (draft && Array.isArray(draft.ads)) ? draft.ads.filter(a => a && typeof a === 'object') : [];
 
             publishVideoSource.value = 'original';
             publishCropId.value = '';
-            publishTid.value = publishBili.value.default_tid || null;
+            // 分区默认值优先级：手动 tid（提交时最高）> 记忆的上次选择 > bili.default_tid > 空
+            publishTid.value = readRememberedTid() || publishBili.value.default_tid || null;
             // 0 表示不选合集；定时默认次日 19:00
             publishSeasonId.value = publishBili.value.default_season_id || null;
             publishTiming.value = defaultTimingString();
@@ -210,17 +277,20 @@ export function usePublish() {
         }
     };
 
-    // 分区是公开接口，弹窗首次打开拉一次就够；失败不置 loaded，下次打开重试
+    // 分区表是随前端发布的静态文件（frontend/data/bili-partitions.json，
+    // 一次性抓取自 bilibili-API-collect《视频分区一览》），运行时不联网、不需要 Cookie。
+    // 旧的 /api/bili/partitions 只返回 5 条「推荐分区」，不再作为下拉数据源。
     const fetchPartitions = async () => {
         if (biliPartitionsLoaded.value) return;
         try {
-            const res = await fetch('/api/bili/partitions');
+            const res = await fetch('./data/bili-partitions.json');
             const data = await res.json().catch(() => ({}));
-            if (!res.ok) throw new Error(data.detail || ('HTTP ' + res.status));
-            biliPartitions.value = data.partitions || [];
+            if (!res.ok) throw new Error('HTTP ' + res.status);
+            biliPartitions.value = Array.isArray(data.partitions) ? data.partitions : [];
+            if (biliPartitions.value.length === 0) throw new Error('分区表为空');
             biliPartitionsLoaded.value = true;
         } catch (e) {
-            window.ElementPlus.ElMessage.warning('读取分区失败，可稍后重试: ' + e.message);
+            window.ElementPlus.ElMessage.warning('读取分区表失败，可直接填 tid: ' + e.message);
         }
     };
 
@@ -252,6 +322,11 @@ export function usePublish() {
     };
 
     const submitPublish = async () => {
+        // 标签不满足「1–10 个、逗号拼接 ≤200 字」时阻止提交并说明原因，不静默拦下
+        if (publishTagsError.value) {
+            window.ElementPlus.ElMessage.warning(publishTagsError.value);
+            return;
+        }
         if (!publishCanSubmit.value) return;
         publishSubmitting.value = true;
         try {
@@ -263,7 +338,7 @@ export function usePublish() {
                     crop_id: publishVideoSource.value === 'crop' ? (publishCropId.value || null) : null,
                     title: publishTitle.value,
                     summary: publishSummary.value,
-                    tags: publishTags.value.join(','),
+                    tags: publishTags.value.map(t => String(t).trim()).filter(Boolean).join(','),
                     tid: publishTidValue.value,
                     cover_path: publishCover.value || null,
                     timing: publishTiming.value || null,
@@ -339,6 +414,10 @@ export function usePublish() {
         publishTitle,
         publishSummary,
         publishTags,
+        publishNewTag,
+        publishTagsError,
+        addTag,
+        removeTag,
         publishAds,
         publishVideoSource,
         publishCropId,
@@ -351,6 +430,7 @@ export function usePublish() {
         publishTid,
         publishManualTid,
         publishManualTidError,
+        rememberTid,
         biliSeasons,
         publishSeasonId,
         publishTiming,
