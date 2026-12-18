@@ -93,7 +93,7 @@ export function usePublish() {
     const publishCover = ref('');
     const publishVideoInfo = ref({ original: '', exists: false });
     const publishRecords = ref([]);
-    const publishBili = ref({ enabled: false, default_tid: 0, default_season_id: 0 });
+    const publishBili = ref({ enabled: false, default_tid: 0, default_season_id: 0, copyright: 2 });
 
     const biliPartitions = ref([]);          // [{tid, name, sub: [{tid, name}]}]
     const biliPartitionsLoaded = ref(false);
@@ -105,6 +105,7 @@ export function usePublish() {
     const biliSeasons = ref([]);             // [{season_id, title, video_count}]
     const biliSeasonsLoading = ref(false);   // 合集「刷新」按钮的 loading 态
     const publishSeasonId = ref(null);       // 选中的合集；null = 不进合集
+    const publishCopyright = ref(2);         // 版权声明：1=自制 / 2=转载（默认取配置 bili.copyright）
     const publishTimingMode = ref('now');    // 'now' = 立即发布 / 'timing' = 定时发布
     const publishTiming = ref('');           // 'YYYY-MM-DD HH:mm:ss'（本地时间）
     const timingNow = ref(Date.now());       // 定时窗口校验的时间基准，打开弹窗后定时刷新
@@ -277,10 +278,11 @@ export function usePublish() {
         publishCover.value = '';
         publishVideoInfo.value = { original: '', exists: false };
         publishRecords.value = [];
-        publishBili.value = { enabled: false, default_tid: 0, default_season_id: 0 };
+        publishBili.value = { enabled: false, default_tid: 0, default_season_id: 0, copyright: 2 };
         publishTid.value = null;
         publishManualTid.value = '';
         publishSeasonId.value = null;
+        publishCopyright.value = 2;
         publishTimingMode.value = 'now';
         publishTiming.value = '';
         timingNow.value = Date.now();
@@ -301,7 +303,7 @@ export function usePublish() {
             publishVideoInfo.value = data.video || { original: '', exists: false };
             publishCover.value = data.cover || '';
             publishRecords.value = data.publishes || [];
-            publishBili.value = data.bili || { enabled: false, default_tid: 0, default_season_id: 0 };
+            publishBili.value = data.bili || { enabled: false, default_tid: 0, default_season_id: 0, copyright: 2 };
             publishCrops.value = (data.crops || []).map(c => ({
                 ...c,
                 label: (c.output_path || '').split(/[\\/]/).pop() || c.crop_id
@@ -322,6 +324,8 @@ export function usePublish() {
             publishTid.value = readRememberedTid() || publishBili.value.default_tid || null;
             // 0 表示不选合集；定时默认沿用上次钟点（无记忆则次日 19:00）
             publishSeasonId.value = publishBili.value.default_season_id || null;
+            // 版权声明默认取配置（1=自制 / 2=转载），用户可在弹窗里逐条改
+            publishCopyright.value = publishBili.value.copyright === 1 ? 1 : 2;
             publishTiming.value = pickDefaultTiming();
         } catch (e) {
             resetPublishState();
@@ -402,7 +406,8 @@ export function usePublish() {
                     cover_path: publishCover.value || null,
                     // 立即发布传 null（后端按「不定时」处理）；只有定时模式才传时间串
                     timing: publishTimingMode.value === 'timing' ? (publishTiming.value || null) : null,
-                    season_id: publishSeasonId.value || null
+                    season_id: publishSeasonId.value || null,
+                    copyright: publishCopyright.value
                 })
             });
             const data = await res.json().catch(() => ({}));
@@ -502,6 +507,7 @@ export function usePublish() {
         biliSeasons,
         biliSeasonsLoading,
         publishSeasonId,
+        publishCopyright,
         publishTimingMode,
         publishTiming,
         publishProgress,

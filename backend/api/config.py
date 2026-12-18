@@ -85,6 +85,7 @@ class BiliConfig(BaseModel):
     bili_jct: str = ""            # csrf，同上
     default_tid: int = 0          # 默认分区
     default_season_id: int = 0    # 默认合集（0 = 不进合集）
+    copyright: int = 2            # 版权声明默认值：1=自制 / 2=转载（发布弹窗可逐条改）
     chunk_size_mb: int = 8        # 分片大小（P1 上传用）
 
 class ConfigUpdate(BaseModel):

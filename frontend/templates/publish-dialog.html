@@ -103,6 +103,18 @@
         </div>
       </div>
 
+      <!-- 版权声明：用户自己选，代码不替他决定 -->
+      <div style="margin-bottom: 14px;">
+        <div style="font-size: 13px; font-weight: 600; margin-bottom: 6px;">版权声明</div>
+        <el-radio-group v-model="publishCopyright">
+          <el-radio :label="1">自制</el-radio>
+          <el-radio :label="2">转载</el-radio>
+        </el-radio-group>
+        <div v-if="publishCopyright === 2" style="font-size: 12px; color: var(--text-secondary); margin-top: 4px;">
+          转载必须填来源，取文件名里的 11 位视频 ID
+        </div>
+      </div>
+
       <!-- 合集 -->
       <div style="margin-bottom: 14px;">
         <div style="font-size: 13px; font-weight: 600; margin-bottom: 6px;">合集（可留空 = 不进合集）</div>

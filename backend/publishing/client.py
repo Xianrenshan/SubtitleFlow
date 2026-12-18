@@ -8,7 +8,8 @@
 
 定时（P2）：入参 `timing` 是秒级时间戳，落进 body 的键是 `dtime`（B站 只认这个，
 发 `timing` 会被静默忽略、变成立即发布），naive datetime 一律按服务器本地时区（北京时间）解释。
-合集（P2）：投稿 body 带 `season_id`；被拒时由 service 去掉字段重投并走 `add_to_season` 兜底。
+合集（P2）：投稿 body 带 `season_id`；被拒时由 service 去掉字段重投，投稿成功后
+service 再无条件调用一次 `add_to_season` 兜底（定时路径的 add 接口会静默忽略 season_id）。
 """
 import base64
 import mimetypes
@@ -174,10 +175,12 @@ def archive_filename(upos_uri: str) -> str:
 def build_archive_payload(*, title: str, filename: str, cid: int, desc: str = "",
                           tid: int = 0, tag: str = "", cover: str = "",
                           source: str = "", timing=None,
-                          season_id: int | None = None) -> dict:
+                          season_id: int | None = None,
+                          copyright: int = 2) -> dict:
     """组装投稿 body（方案 4.3 的最小集）。
 
-    - `copyright=2`（转载）必须带 `source`，否则 B站 直接拒稿，所以这里硬校验；
+    - `copyright`（1=自制 / 2=转载）由用户选择、配置提供，这里只校验不替他决定：
+      `copyright=2` 必须带 `source`，否则 B站 直接拒稿；`copyright=1` 不要求 source，body 里置空；
     - `subtitle.open=1` 表示**不启用** CC 字幕（本项目的字幕已烧录进画面）；
     - `filename` 与 `cid` 来自 preupload：filename 是视频文件名，cid 就是 biz_id；
     - 入参 `timing`（秒级时间戳，0 = 立即发布）输出到 body 的键是 `dtime`：B站 投稿接口
@@ -188,9 +191,17 @@ def build_archive_payload(*, title: str, filename: str, cid: int, desc: str = ""
     title = (title or "").strip()
     if not title:
         raise ValueError("标题不能为空")
+    try:
+        copyright = int(copyright)
+    except (TypeError, ValueError):
+        raise ValueError(f"copyright 必须是 1（自制）或 2（转载）: {copyright!r}")
+    if copyright not in (1, 2):
+        raise ValueError(f"copyright 必须是 1（自制）或 2（转载）: {copyright!r}")
     source = (source or "").strip()
-    if not source:
+    if copyright == 2 and not source:
         raise ValueError("转载投稿（copyright=2）必须带 source（原始视频链接）")
+    if copyright == 1:
+        source = ""        # 自制不填来源
     if not filename:
         raise ValueError("缺少预上传返回的文件名")
     try:
@@ -203,7 +214,7 @@ def build_archive_payload(*, title: str, filename: str, cid: int, desc: str = ""
         "cover": cover or "",
         "cover43": "",
         "title": title,
-        "copyright": 2,
+        "copyright": copyright,
         "source": source,
         "tid": int(tid or 0),
         "tag": tag or "",

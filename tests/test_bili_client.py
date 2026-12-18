@@ -68,6 +68,22 @@ def test_build_archive_payload_is_reprint_with_source():
             payload(source=bad_source)
 
 
+def test_build_archive_payload_home_made_allows_empty_source():
+    """copyright=1（自制）不要求 source：body 里 source 为空串。"""
+    body = payload(copyright=1, source="")
+    assert body["copyright"] == 1
+    assert body["source"] == ""
+    # 传了 source 也按自制置空（B站 侧不应展示来源）
+    assert payload(copyright=1)["source"] == ""
+
+
+def test_build_archive_payload_rejects_unknown_copyright():
+    """只认 1（自制）/ 2（转载），其他值直接报错，不猜。"""
+    for bad in (0, 3, "x", None):
+        with pytest.raises(ValueError):
+            payload(copyright=bad)
+
+
 def test_build_archive_payload_disables_cc_subtitle():
     """subtitle.open=1 = 不启用 CC 字幕（本项目字幕已烧录进画面）。"""
     assert payload()["subtitle"] == {"open": 1, "lan": ""}

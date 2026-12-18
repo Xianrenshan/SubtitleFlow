@@ -26,6 +26,7 @@ from backend.publishing import client
 from backend.publishing.draft import parse_publish_json, publish_json_path
 from backend.publishing.service import (
     PublishError,
+    bili_copyright,
     bili_credentials,
     load_publish,
     run_publish,
@@ -52,6 +53,7 @@ class PublishSubmitRequest(BaseModel):
     cover_path: str | None = None
     timing: datetime | None = None   # 定时发布；naive 按服务器本地时区（北京时间）解释
     season_id: int | None = None     # 合集；0 / 空 = 不进合集
+    copyright: int | None = None     # 版权声明：1=自制 / 2=转载；空 = 用配置默认值
     force: bool = False
 
 
@@ -189,6 +191,7 @@ async def get_publish_draft(task_id: str):
             "enabled": bool(bili.get("enabled", False)),
             "default_tid": int(bili.get("default_tid") or 0),
             "default_season_id": int(bili.get("default_season_id") or 0),
+            "copyright": bili_copyright(),
         },
     }
 
@@ -226,15 +229,18 @@ async def submit_publish(req: PublishSubmitRequest):
     if not video_path or not Path(video_path).is_file():
         raise HTTPException(404, f"视频文件不存在，请先重新压制: {video_path or '未生成'}")
 
-    # 2. 标题与转载来源（copyright=2 必须带 source）
+    # 2. 标题与转载来源（copyright=2 才需要 source；版权声明由用户选，代码不替他决定）
     title = (req.title or "").strip()
     if not title:
         raise HTTPException(400, "标题不能为空")
-    source_url = client.youtube_source_url(
-        task.original_filename or task.input_video_path or "")
-    if not source_url:
-        raise HTTPException(
-            400, "文件名里找不到 11 位视频 ID，无法生成转载来源（B站 转载投稿必须填源地址）")
+    copyright_value = req.copyright if req.copyright in (1, 2) else bili_copyright()
+    source_url = ""
+    if copyright_value == 2:
+        source_url = client.youtube_source_url(
+            task.original_filename or task.input_video_path or "")
+        if not source_url:
+            raise HTTPException(
+                400, "文件名里找不到 11 位视频 ID，无法生成转载来源（B站 转载投稿必须填源地址）")
 
     # 3. 定时发布：越界 400（前端也会拦，但这里才是准绳）
     timing = validate_timing(req.timing) if req.timing is not None else None
@@ -274,7 +280,7 @@ async def submit_publish(req: PublishSubmitRequest):
         ))
         await session.commit()
 
-    asyncio.create_task(run_publish(publish_id, source_url))
+    asyncio.create_task(run_publish(publish_id, source_url, copyright_value))
     return {"publish_id": publish_id, "status": "uploading"}
 
 

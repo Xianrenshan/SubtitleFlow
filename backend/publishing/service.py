@@ -28,6 +28,15 @@ def bili_settings() -> dict:
     return section if isinstance(section, dict) else {}
 
 
+def bili_copyright() -> int:
+    """版权声明：1=自制 / 2=转载。缺配置、类型不对或非法值一律按 2（转载）——与旧行为一致。"""
+    try:
+        value = int(bili_settings().get("copyright") or 2)
+    except (TypeError, ValueError):
+        return 2
+    return value if value in (1, 2) else 2
+
+
 def bili_credentials() -> tuple[str, str]:
     """取 Cookie。缺任一项立刻抛错——不允许先建记录再在后台失败。"""
     bili = bili_settings()
@@ -54,10 +63,11 @@ async def update_publish(publish_id: str, **fields) -> None:
         await session.commit()
 
 
-async def run_publish(publish_id: str, source_url: str) -> None:
+async def run_publish(publish_id: str, source_url: str, copyright: int | None = None) -> None:
     """后台任务：封面 → 预上传 → 分片上传 → 投稿，全程回写进度。
 
-    `source_url` 在提交时由任务原始文件名推导（转载必须带来源），
+    `source_url` 在提交时由任务原始文件名推导（转载必须带来源）；
+    `copyright` 是本次投稿选择的版权声明（1=自制 / 2=转载），None 时退回配置默认值。
     这里不再读 TaskDB，避免与任务状态机产生任何耦合。
     """
     record = await load_publish(publish_id)
@@ -105,6 +115,7 @@ async def run_publish(publish_id: str, source_url: str) -> None:
 
         await update_publish(publish_id, status="submitting", progress=90)
         season_id = record.season_id or None
+        copyright_value = copyright if copyright in (1, 2) else bili_copyright()
         payload = client.build_archive_payload(
             title=record.title,
             desc=record.summary or "",
@@ -116,32 +127,33 @@ async def run_publish(publish_id: str, source_url: str) -> None:
             source=source_url,
             timing=record.timing,
             season_id=season_id,
+            copyright=copyright_value,
         )
-        season_fallback = False
         try:
             result = await asyncio.to_thread(client.submit_archive, sess, payload)
         except client.BiliAPIError as exc:
-            # add/v3 认不认 season_id 待实测（方案 4.3）：被拒时去掉该字段重投一次，
-            # 成功后再走 add_to_season 兜底，不让合集字段把整条稿子判死。
+            # 额外保险：带 season_id 被拒时去掉该字段重投一次，不让合集字段把整条稿子判死。
             if not season_id or exc.kind != client.KIND_OTHER or "season_id" not in payload:
                 raise
             print(f"[publish] ⚠️ 带 season_id 投稿被拒（code={exc.code}），去掉字段重投 {publish_id[:8]}")
             payload.pop("season_id", None)
             result = await asyncio.to_thread(client.submit_archive, sess, payload)
-            season_fallback = True
+        submitted_cid = result.get("cid") or pre["biz_id"]
         await update_publish(publish_id, status="submitted", progress=100,
                              bvid=result.get("bvid"), aid=result.get("aid"),
-                             cid=result.get("cid") or pre["biz_id"])
+                             cid=submitted_cid)
         print(f"[publish] ✅ 投稿成功 {publish_id[:8]}: BV={result.get('bvid')}")
 
-        if season_fallback:
+        # 投稿成功后无条件补一次合集：定时路径走 add 接口时 season_id 会被 B站 静默忽略，
+        # 只靠「被拒才兜底」永远走不到这里。失败只写 error_message，绝不推翻投稿结果。
+        if season_id:
             try:
                 await asyncio.to_thread(client.add_to_season, sess, result.get("aid"),
-                                        result.get("cid") or pre["biz_id"], season_id)
-                print(f"[publish] ✅ 已加入合集 {season_id}: {publish_id[:8]}")
+                                        submitted_cid, season_id)
+                print(f"[publish] 合集 season_id={season_id} 追加结果: 成功 ({publish_id[:8]})")
             except Exception as exc:  # 合集失败不推翻投稿：status 保持 submitted
                 message = exc.user_message() if isinstance(exc, client.BiliAPIError) else str(exc)
-                print(f"[publish] ⚠️ 加入合集失败 {publish_id[:8]}: {message}")
+                print(f"[publish] 合集 season_id={season_id} 追加结果: 失败 {message} ({publish_id[:8]})")
                 await update_publish(publish_id,
                                      error_message=f"投稿成功，但加入合集失败: {message}")
     except client.BiliAPIError as exc:

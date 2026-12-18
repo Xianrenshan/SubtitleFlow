@@ -69,6 +69,7 @@
     "bili_jct": "",
     "default_tid": 0,
     "default_season_id": 0,
+    "copyright": 2,
     "chunk_size_mb": 8
   }
 }

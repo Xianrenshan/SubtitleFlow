@@ -390,14 +390,13 @@ def test_submit_archive_scheduled_falls_back_to_add_v3_on_code_minus_one():
     assert sess.calls[-1]["json"]["dtime"] == 1797678000
 
 
-def test_run_publish_sends_upos_filename_to_archive(monkeypatch, tmp_path):
-    """编排层必须把 upos_uri 派生名当 videos[].filename，而不是原始视频文件名。"""
+def _prepare_run_publish(monkeypatch, tmp_path, *, season_id=None):
+    """run_publish 的离线环境：上传与投稿全是桩，返回写库记录列表。"""
     video = write_video(tmp_path, "Some Video [dQw4w9WgXcQ].mp4", size=6)
     record = SimpleNamespace(
         video_path=str(video), cover_path=None, title="耐克回不去了",
-        summary="简介", tid=21, tags="耐克", timing=0, season_id=None)
+        summary="简介", tid=21, tags="耐克", timing=0, season_id=season_id)
     updates = []
-    captured = {}
 
     async def fake_load(publish_id):
         return record
@@ -405,18 +404,29 @@ def test_run_publish_sends_upos_filename_to_archive(monkeypatch, tmp_path):
     async def fake_update(publish_id, **fields):
         updates.append(fields)
 
-    def fake_submit(sess, payload):
-        captured.update(payload)
-        return {"bvid": "BV1xx411c7mD", "aid": 111, "cid": 222}
-
     monkeypatch.setattr(publish_service, "load_publish", fake_load)
     monkeypatch.setattr(publish_service, "update_publish", fake_update)
     monkeypatch.setattr(publish_service, "bili_credentials", lambda: ("sessdata", "jct"))
+    monkeypatch.setattr(publish_service, "bili_copyright", lambda: 2)
     monkeypatch.setattr(publish_service.client, "check_login", lambda sess: {})
     monkeypatch.setattr(publish_service.client, "preupload",
                         lambda sess, path: client.parse_preupload(dict(PREUPLOAD_OK)))
     monkeypatch.setattr(publish_service.client, "upload_chunks",
                         lambda sess, pre, path, **kwargs: {"upload_id": "UP", "chunks": 1})
+    monkeypatch.setattr(publish_service.client, "submit_archive",
+                        lambda sess, payload: {"bvid": "BV1xx411c7mD", "aid": 111, "cid": 222})
+    return updates
+
+
+def test_run_publish_sends_upos_filename_to_archive(monkeypatch, tmp_path):
+    """编排层必须把 upos_uri 派生名当 videos[].filename，而不是原始视频文件名。"""
+    updates = _prepare_run_publish(monkeypatch, tmp_path)
+    captured = {}
+
+    def fake_submit(sess, payload):
+        captured.update(payload)
+        return {"bvid": "BV1xx411c7mD", "aid": 111, "cid": 222}
+
     monkeypatch.setattr(publish_service.client, "submit_archive", fake_submit)
 
     asyncio.run(publish_service.run_publish("pid-1", "https://www.youtube.com/watch?v=dQw4w9WgXcQ"))
@@ -424,3 +434,40 @@ def test_run_publish_sends_upos_filename_to_archive(monkeypatch, tmp_path):
     assert captured["videos"][0]["filename"] == "6f1c2d3e4a"
     assert captured["videos"][0]["cid"] == 99887766
     assert updates[-1]["status"] == "submitted"
+
+
+def test_run_publish_always_adds_to_season_after_submit(monkeypatch, tmp_path):
+    """投稿成功后只要带 season_id 就无条件补一次合集：定时路径的 add 会静默忽略该字段。"""
+    updates = _prepare_run_publish(monkeypatch, tmp_path, season_id=2468)
+    calls = []
+
+    def fake_add(sess, aid, cid, season_id):
+        calls.append((aid, cid, season_id))
+
+    monkeypatch.setattr(publish_service.client, "add_to_season", fake_add)
+
+    asyncio.run(publish_service.run_publish("pid-1", "https://www.youtube.com/watch?v=dQw4w9WgXcQ"))
+
+    assert calls == [(111, 222, 2468)], "season_id 存在时必须调用 add_to_season"
+    assert updates[-1]["status"] == "submitted"
+    assert "error_message" not in updates[-1]
+
+
+def test_run_publish_keeps_submitted_when_add_to_season_fails(monkeypatch, tmp_path):
+    """加入合集失败只写 error_message：status 仍为 submitted，投稿结果不推翻。"""
+    updates = _prepare_run_publish(monkeypatch, tmp_path, season_id=2468)
+
+    def fake_add(sess, aid, cid, season_id):
+        raise client.BiliAPIError(20001, "合集不存在")
+
+    monkeypatch.setattr(publish_service.client, "add_to_season", fake_add)
+
+    asyncio.run(publish_service.run_publish("pid-1", "https://www.youtube.com/watch?v=dQw4w9WgXcQ"))
+
+    merged = {}
+    for fields in updates:
+        merged.update(fields)
+    assert merged["status"] == "submitted"
+    assert merged["bvid"] == "BV1xx411c7mD"
+    assert "加入合集失败" in merged["error_message"]
+    assert "20001" in merged["error_message"]
