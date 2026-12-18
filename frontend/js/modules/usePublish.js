@@ -23,6 +23,9 @@ const TAG_MAX_CHARS = 200;
 // 分区记忆：只存最后一次选的子分区 tid，不新增配置键
 const LAST_TID_KEY = 'subtitleflow.bili.last_tid';
 
+// 定时记忆：只存最后一次「定时发布」成功提交的时间串（立即发布不写）
+const STORAGE_LAST_TIMING = 'subtitleflow.bili.last_timing';
+
 // el-date-picker 的 value-format 产出本地时间字符串，这里也按本地时间解析（不当 UTC）
 const parseTiming = (value) => new Date(String(value || '').replace(/-/g, '/'));
 
@@ -38,6 +41,35 @@ const defaultTimingString = () => {
     next.setDate(next.getDate() + 1);
     next.setHours(19, 0, 0, 0);
     return formatTiming(next);
+};
+
+// 弹窗默认定时：优先沿用上次成功发布的「钟点」，日期自动落到最近可用的一天；
+// 没有记忆、格式不合法或顺延超窗一律回退次日 19:00。
+const pickDefaultTiming = () => {
+    let raw = '';
+    try {
+        raw = localStorage.getItem(STORAGE_LAST_TIMING) || '';
+    } catch (e) {
+        // 隐私模式等场景读不到，走默认值
+        return defaultTimingString();
+    }
+    const m = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})$/.exec(String(raw).trim());
+    if (!m) return defaultTimingString();
+    const hours = Number(m[4]);
+    const minutes = Number(m[5]);
+    const seconds = Number(m[6]);
+    if (hours > 23 || minutes > 59 || seconds > 59) return defaultTimingString();
+
+    const now = Date.now();
+    const candidate = new Date();
+    candidate.setHours(hours, minutes, seconds, 0);
+    // 该钟点距现在不足 2 小时就顺延一天，直到满足 >= 当前 + 2 小时（跨月/跨年由 Date 处理）
+    while (candidate.getTime() < now + TIMING_MIN_MS) {
+        candidate.setDate(candidate.getDate() + 1);
+    }
+    // 顺延后仍超出 +15 天（正常不会发生）→ 回退默认值，保证弹窗不带着非法时间
+    if (candidate.getTime() > now + TIMING_MAX_MS) return defaultTimingString();
+    return formatTiming(candidate);
 };
 
 export function usePublish() {
@@ -169,6 +201,8 @@ export function usePublish() {
 
     let publishPollTimer = null;
     let timingClockTimer = null;
+    // 本次提交的定时时间：只有「定时发布」且投稿走到 submitted/published 才写进 localStorage
+    let pendingTimingToRemember = '';
 
     const clearPublishPolling = () => {
         if (publishPollTimer) {
@@ -189,10 +223,10 @@ export function usePublish() {
         if (!visible) clearTimingClock();
     });
 
-    // 切到「定时发布」且时间框为空时补默认次日 19:00，避免用户面对空选择器
+    // 切到「定时发布」时补默认时间：有记忆就沿用上次钟点，否则次日 19:00
     watch(publishTimingMode, (mode) => {
-        if (mode === 'timing' && !publishTiming.value) {
-            publishTiming.value = defaultTimingString();
+        if (mode === 'timing') {
+            publishTiming.value = pickDefaultTiming();
         }
     });
 
@@ -213,6 +247,16 @@ export function usePublish() {
             return /^\d+$/.test(raw) && Number(raw) > 0 ? Number(raw) : null;
         } catch (e) {
             return null;
+        }
+    };
+
+    // 记住上次成功发布的定时时间（立即发布不写，值留空时也不写）
+    const rememberTiming = (value) => {
+        if (!value) return;
+        try {
+            localStorage.setItem(STORAGE_LAST_TIMING, String(value));
+        } catch (e) {
+            // 写不进去不影响投稿
         }
     };
 
@@ -276,9 +320,9 @@ export function usePublish() {
             publishCropId.value = '';
             // 分区默认值优先级：手动 tid（提交时最高）> 记忆的上次选择 > bili.default_tid > 空
             publishTid.value = readRememberedTid() || publishBili.value.default_tid || null;
-            // 0 表示不选合集；定时默认次日 19:00
+            // 0 表示不选合集；定时默认沿用上次钟点（无记忆则次日 19:00）
             publishSeasonId.value = publishBili.value.default_season_id || null;
-            publishTiming.value = defaultTimingString();
+            publishTiming.value = pickDefaultTiming();
         } catch (e) {
             resetPublishState();
             publishErrors.value = [e.message];
@@ -343,6 +387,7 @@ export function usePublish() {
         }
         if (!publishCanSubmit.value) return;
         publishSubmitting.value = true;
+        pendingTimingToRemember = '';
         try {
             const res = await fetch('/api/publish/submit', {
                 method: 'POST',
@@ -375,6 +420,8 @@ export function usePublish() {
             }
 
             window.ElementPlus.ElMessage.success('已开始上传，进度见弹窗顶部');
+            // 立即发布（timing 传 null）不记忆；定时发布等 poll 拿到 submitted/published 再落盘
+            pendingTimingToRemember = publishTimingMode.value === 'timing' ? (publishTiming.value || '') : '';
             publishProgress.value = {
                 publish_id: data.publish_id,
                 status: data.status || 'uploading',
@@ -407,9 +454,15 @@ export function usePublish() {
                 if (['submitted', 'published', 'failed'].includes(data.status)) {
                     clearPublishPolling();
                     if (data.status === 'failed') {
+                        pendingTimingToRemember = '';
                         window.ElementPlus.ElMessage.error('投稿失败: ' + (data.error_message || '未知原因'));
-                    } else if (data.bvid) {
-                        window.ElementPlus.ElMessage.success('投稿成功: BV ' + data.bvid);
+                    } else {
+                        // 定时发布真正成功提交后才记忆时间；立即发布 pendingTimingToRemember 为空，不写
+                        rememberTiming(pendingTimingToRemember);
+                        pendingTimingToRemember = '';
+                        if (data.bvid) {
+                            window.ElementPlus.ElMessage.success('投稿成功: BV ' + data.bvid);
+                        }
                     }
                 }
             } catch (e) {
