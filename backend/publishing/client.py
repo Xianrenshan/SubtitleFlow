@@ -11,6 +11,7 @@
 """
 import base64
 import mimetypes
+import posixpath
 import time
 from datetime import datetime
 from pathlib import Path
@@ -24,7 +25,14 @@ BILI_MEMBER = "https://member.bilibili.com"
 
 DEFAULT_TIMEOUT = 30
 UPLOAD_TIMEOUT = 120          # 分片 PUT 比普通接口慢得多
-FALLBACK_CHUNK_SIZE = 8 * 1024 * 1024
+FALLBACK_CHUNK_SIZE = 10 * 1024 * 1024   # 10485760：预上传没给 chunk_size 时用它
+
+PREUPLOAD_URL = f"{BILI_MEMBER}/preupload"   # 旧的 /x/vu/web/preupload 已 404
+PREUPLOAD_PROFILE = "ugcupos/bup"   # 旧值 ugcfx/bup 会拿到 ugcfxever bucket + 旧鉴权，?uploads 必 403
+PREUPLOAD_VERSION = "2.8.12"
+PREUPLOAD_BUILD = 2081200
+PREUPLOAD_PROBE_VERSION = "20221109"
+PREUPLOAD_CDN_CANDIDATES = ("bda2", "tx", "qn", "ws")
 
 KIND_COOKIE_EXPIRED = "cookie_expired"
 KIND_CSRF_INVALID = "csrf_invalid"
@@ -90,6 +98,73 @@ def timing_to_epoch_seconds(timing) -> int:
     if isinstance(timing, datetime):
         return int(timing.timestamp())
     return int(timing)
+
+
+def preupload_params(file_name: str, file_size: int) -> dict:
+    """预上传 query（biliup bili_webup.py:394-404 同款固定值）。
+
+    `upcdn` 与 `probe_version` 单独拼，线路重试时要换 upcdn。
+    """
+    return {
+        "r": "upos",
+        "profile": PREUPLOAD_PROFILE,
+        "ssl": 0,
+        "version": PREUPLOAD_VERSION,
+        "build": PREUPLOAD_BUILD,
+        "name": file_name,
+        "size": int(file_size),
+    }
+
+
+def parse_preupload(body) -> dict:
+    """解析预上传响应：**平铺 JSON，没有 `data` 包裹**，成功判据是 `OK == 1`。
+
+    返回 `{endpoint, upos_uri, auth, biz_id, chunk_size}`；`chunk_size` 缺失或为 0 时回退
+    10485760。缺 endpoint / upos_uri / auth / biz_id 直接报错，不带着空值去 PUT。
+    """
+    if not isinstance(body, dict):
+        raise BiliAPIError(-1, f"预上传返回体不是对象: {str(body)[:200]}")
+    ok = _as_int(body.get("OK"))
+    if ok != 1:
+        raise BiliAPIError(ok if ok is not None else -1,
+                           str(body.get("message") or body.get("msg")
+                               or f"预上传 OK={body.get('OK')!r}"))
+    endpoint = body.get("endpoint") or body.get("url") or ""
+    upos_uri = body.get("upos_uri") or ""
+    auth = body.get("auth") or ""
+    biz_id = _as_int(body.get("biz_id"))
+    missing = [name for name, value in
+               (("endpoint", endpoint), ("upos_uri", upos_uri), ("auth", auth), ("biz_id", biz_id))
+               if not value]
+    if missing:
+        raise BiliAPIError(-1, f"预上传缺少字段 {missing}: {sorted(body)}")
+    return {
+        "endpoint": str(endpoint),
+        "upos_uri": str(upos_uri),
+        "auth": str(auth),
+        "biz_id": int(biz_id),
+        "chunk_size": _as_int(body.get("chunk_size")) or FALLBACK_CHUNK_SIZE,
+    }
+
+
+def upos_finish_params(file_name: str, upload_id: str, biz_id: int) -> dict:
+    """合并请求 query：`name` 是原视频文件名（与 biliup 一致）。"""
+    return {
+        "name": file_name,
+        "uploadId": upload_id,
+        "biz_id": int(biz_id),
+        "output": "json",
+        "profile": PREUPLOAD_PROFILE,
+    }
+
+
+def archive_filename(upos_uri: str) -> str:
+    """投稿 body 的 `videos[].filename`：取 upos_uri 的文件名并去扩展名。
+
+    biliup 同款（`splitext(basename(upos_uri))[0]`）：B站 认的是 upos 上的对象名，
+    传原始视频文件名（带空格、括号）会与服务器记录对不上。
+    """
+    return posixpath.splitext(posixpath.basename(upos_uri or ""))[0]
 
 
 def build_archive_payload(*, title: str, filename: str, cid: int, desc: str = "",
@@ -181,6 +256,14 @@ def _request_json(sess: requests.Session, method: str, url: str, **kwargs):
     if code != 0:
         raise BiliAPIError(code, body.get("message") or body.get("msg") or "", resp.status_code)
     return body.get("data")
+
+
+def _response_json(resp: requests.Response):
+    """原样解析返回体：预上传是平铺 JSON，**不走 `{code, data}` 那套**。"""
+    try:
+        return resp.json()
+    except ValueError:
+        raise BiliAPIError(-1, f"HTTP {resp.status_code}: {resp.text[:200]}", resp.status_code)
 
 
 # ==================== 接口 ====================
@@ -285,58 +368,49 @@ def upload_cover(sess: requests.Session, image_path: str) -> str:
 
 
 def preupload(sess: requests.Session, file_path: str) -> dict:
-    """预上传：拿上传线路、鉴权串与 biz_id（投稿 body 里的 cid 就是它）。"""
+    """预上传：拿上传线路、鉴权串与 biz_id（投稿 body 里的 cid 就是它）。
+
+    2026-12 实测（biliup bili_webup.py:394-404 同款）：
+    - 地址是 `/preupload`，老的 `/x/vu/web/preupload` 已 404；
+    - 返回是**平铺 JSON**（无 `data` 包裹），成功看 `OK == 1`；
+    - `profile` 必须是 `ugcupos/bup`；旧的 `ugcfx/bup` 会拿到 ugcfxever bucket 与旧鉴权，
+      后续 `?uploads` 必 403；
+    - `upcdn` 线路依次 bda2 → tx → qn → ws 重试，全部失败才抛最后一个错误。
+    """
     path = Path(file_path)
-    data = _request_json(
-        sess, "GET", f"{BILI_MEMBER}/x/vu/web/preupload",
-        params={
-            "name": path.name,
-            "size": path.stat().st_size,
-            "r": "upos",
-            "profile": "ugcfx/bup",
-            "ssl": 0,
-            "version": "2.14.0",
-            "build": 2140000,
-        },
-    )
-    if not isinstance(data, dict):
-        raise BiliAPIError(-1, "预上传返回格式异常")
-    # endpoint 在部分版本里叫 url，两种都认，缺字段直接报，别带着空值去 PUT
-    endpoint = data.get("endpoint") or data.get("url") or ""
-    upos_uri = data.get("upos_uri") or ""
-    auth = data.get("auth") or ""
-    biz_id = _as_int(data.get("biz_id"))
-    missing = [name for name, value in
-               (("endpoint", endpoint), ("upos_uri", upos_uri), ("auth", auth), ("biz_id", biz_id))
-               if not value]
-    if missing:
-        raise BiliAPIError(-1, f"预上传缺少字段 {missing}: {sorted(data)}")
-    return {
-        "endpoint": str(endpoint),
-        "upos_uri": str(upos_uri),
-        "auth": str(auth),
-        "biz_id": int(biz_id),
-        "chunk_size": _as_int(data.get("chunk_size")) or 0,
-    }
+    params = preupload_params(path.name, path.stat().st_size)
+    last_error: Exception | None = None
+    for upcdn in PREUPLOAD_CDN_CANDIDATES:
+        try:
+            resp = sess.get(
+                PREUPLOAD_URL,
+                params={**params, "upcdn": upcdn, "probe_version": PREUPLOAD_PROBE_VERSION},
+                timeout=DEFAULT_TIMEOUT,
+            )
+            return parse_preupload(_response_json(resp))
+        except (BiliAPIError, requests.RequestException) as exc:
+            last_error = exc
+            print(f"[publish] ⚠️ 预上传线路 {upcdn} 失败: {exc}")
+    if last_error is None:                 # 候选列表为空才会走到，防御性兜底
+        raise BiliAPIError(-1, "预上传没有可用线路")
+    raise last_error
 
 
 def _upos_url(endpoint: str, upos_uri: str) -> str:
-    """拼接 upos 上传地址：endpoint 常是 `//upos-sz-mirrorxx.bilivideo.com`。"""
-    host = endpoint
-    if host.startswith("//"):
-        host = "https:" + host
-    elif not host.startswith("http"):
-        host = "https://" + host
-    uri = upos_uri
-    for prefix in ("upos://", "https://", "http://"):
-        if uri.startswith(prefix):
-            uri = uri[len(prefix):]
-            break
+    """upos 上传地址：`https:` + endpoint + "/" + upos_uri 去掉 `upos://`。
+
+    endpoint 实测形如 `//upos-sz-mirrorcos.bilivideo.com`（协议相对），补 `https:` 即可；
+    带完整 scheme 的也照样接住。
+    """
+    host = endpoint or ""
+    if not host.startswith(("http://", "https://")):
+        host = "https:" + host if host.startswith("//") else "https://" + host
+    uri = (upos_uri or "").removeprefix("upos://")
     return f"{host.rstrip('/')}/{uri.lstrip('/')}"
 
 
 def _upos_json(resp: requests.Response) -> dict:
-    """upos 返回体没有 `code` 字段，失败靠 HTTP 状态 + message。"""
+    """upos 返回体没有 `code` 字段：HTTP 状态 + `OK == 1`（出现时）双判据。"""
     try:
         body = resp.json()
     except ValueError:
@@ -348,83 +422,100 @@ def _upos_json(resp: requests.Response) -> dict:
                            resp.status_code)
     if not isinstance(body, dict):
         raise BiliAPIError(-1, f"upos 返回体不是对象: {str(body)[:200]}", resp.status_code)
-    code = body.get("code")
-    if code not in (None, 0):
-        raise BiliAPIError(code, body.get("message") or "", resp.status_code)
+    ok = body.get("OK")
+    if ok is not None and _as_int(ok) != 1:
+        raise BiliAPIError(-1, str(body.get("message") or f"upos OK={ok}"), resp.status_code)
     return body
 
 
 def upload_chunks(sess: requests.Session, pre: dict, file_path: str, *,
                   chunk_size: int = 0, on_progress=None) -> dict:
-    """upos 分片上传：初始化 → 逐片 PUT → 合并。
+    """upos 三段式：初始化 → 逐片 PUT → 合并（biliup 同款）。
 
     协议若变（B站 真会改），只改这一个函数；`on_progress(sent, total)` 在每片上传后回调。
+    鉴权头统一 `X-Upos-Auth`（不是 `Authorization`，那是 cos 线路用的）。
     """
     path = Path(file_path)
     total_size = path.stat().st_size
-    chunk = int(chunk_size or pre.get("chunk_size") or FALLBACK_CHUNK_SIZE)
+    chunk = int(chunk_size or pre.get("chunk_size") or 0) or FALLBACK_CHUNK_SIZE
     chunk = max(chunk, 1)
     url = _upos_url(pre["endpoint"], pre["upos_uri"])
     headers = {"X-Upos-Auth": pre["auth"]}
 
-    init = _upos_json(sess.put(url, params={"uploads": "", "output": "json"},
-                               headers=headers, timeout=DEFAULT_TIMEOUT))
+    # 1) 初始化：必须 POST（PUT 会 405），?uploads 不带值
+    init = _upos_json(sess.post(f"{url}?uploads&output=json",
+                                headers=headers, timeout=DEFAULT_TIMEOUT))
     upload_id = init.get("upload_id")
     if not upload_id:
         raise BiliAPIError(-1, "upos 初始化未返回 upload_id")
 
+    # 2) 分片：partNumber 从 1 开始，eTag 取响应头
     chunks = max((total_size + chunk - 1) // chunk, 1)
     parts: list[dict] = []
     sent = 0
     with path.open("rb") as fh:
         for index in range(1, chunks + 1):
             blob = fh.read(chunk)
-            start = sent
             sent += len(blob)
             resp = sess.put(
                 url,
-                params={
-                    "partNumber": index,
-                    "uploadId": upload_id,
-                    "chunkSize": chunk,
-                    "chunks": chunks,
-                    "start": start,
-                    "end": sent,
-                    "total": total_size,
-                    "output": "json",
-                },
+                params={"partNumber": index, "uploadId": upload_id},
                 headers={**headers, "Content-Type": "application/octet-stream"},
                 data=blob,
                 timeout=UPLOAD_TIMEOUT,
             )
-            body = _upos_json(resp)
-            parts.append({
-                "partNumber": index,
-                "eTag": resp.headers.get("ETag") or body.get("etag") or "",
-            })
+            if not resp.ok:
+                raise BiliAPIError(
+                    -1, f"分片 {index} 上传失败（HTTP {resp.status_code}）: {resp.text[:200]}",
+                    resp.status_code)
+            parts.append({"partNumber": index, "eTag": _part_etag(resp)})
             if on_progress:
                 on_progress(sent, total_size)
 
-    _upos_json(sess.post(
+    # 3) 合并：响应必须 OK == 1
+    done = _upos_json(sess.post(
         url,
-        params={
-            "output": "json",
-            "name": path.name,
-            "profile": "ugcfx/bup",
-            "uploadId": upload_id,
-            "biz_id": pre["biz_id"],
-        },
-        json=parts,
+        params=upos_finish_params(path.name, upload_id, pre["biz_id"]),
+        json={"parts": parts},
         headers=headers,
         timeout=UPLOAD_TIMEOUT,
     ))
+    if _as_int(done.get("OK")) != 1:
+        raise BiliAPIError(-1, f"upos 合并未返回 OK=1: {done}")
     return {"upload_id": upload_id, "chunks": chunks}
 
 
+def _part_etag(resp: requests.Response) -> str:
+    """分片 eTag：优先响应头（带引号，原样交给合并），没有再从 JSON 体里找。"""
+    etag = resp.headers.get("ETag") or resp.headers.get("etag") or ""
+    if etag:
+        return str(etag)
+    try:
+        body = resp.json()
+    except ValueError:
+        return ""
+    if not isinstance(body, dict):
+        return ""
+    return str(body.get("etag") or body.get("eTag") or "")
+
+
 def submit_archive(sess: requests.Session, payload: dict) -> dict:
-    """投稿。成功返回 `{bvid, aid, cid}`；失败抛 BiliAPIError（-101 / -111 会被分流）。"""
-    data = _request_json(sess, "POST", f"{BILI_MEMBER}/x/vu/web/add/v3",
-                         params={"csrf": _csrf(sess)}, json=payload)
+    """投稿。成功返回 `{bvid, aid, cid}`；失败抛 BiliAPIError（-101 / -111 会被分流）。
+
+    地址优先 `x/vu/web/add/v3`；返回 404 或 code=-1 时回退到 `x/vu/web/add?csrf=<bili_jct>`
+    （biliup 用的就是 `add`）。其余错误（Cookie 失效、csrf、业务拒稿）不回退，
+    原样抛出——回退只会把真实错误掩盖成第二次失败。
+    """
+    csrf = _csrf(sess)
+    try:
+        data = _request_json(sess, "POST", f"{BILI_MEMBER}/x/vu/web/add/v3",
+                             params={"csrf": csrf}, json=payload)
+    except BiliAPIError as exc:
+        if exc.code != -1 and exc.http_status != 404:
+            raise
+        print(f"[publish] ⚠️ add/v3 不可用（code={exc.code} / HTTP {exc.http_status}），回退 add")
+        data = _request_json(sess, "POST", f"{BILI_MEMBER}/x/vu/web/add",
+                             params={"csrf": csrf}, json=payload)
     if not isinstance(data, dict):
         raise BiliAPIError(-1, "投稿返回格式异常")
     return {"bvid": data.get("bvid"), "aid": data.get("aid"), "cid": data.get("cid")}

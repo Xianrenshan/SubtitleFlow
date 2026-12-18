@@ -110,7 +110,7 @@ async def run_publish(publish_id: str, source_url: str) -> None:
             desc=record.summary or "",
             tid=record.tid or 0,
             tag=record.tags or "",
-            filename=video.name,
+            filename=client.archive_filename(pre["upos_uri"]),
             cid=pre["biz_id"],
             cover=cover_url,
             source=source_url,
