@@ -383,7 +383,10 @@ export function usePublish() {
         await Promise.all([fetchDraft(), fetchPartitions(), fetchSeasons()]);
     };
 
-    const submitPublish = async () => {
+    // 真正的提交动作。force=true 只由「仍要重发」二次确认后传入，
+    // 请求体其余字段与首次提交完全一致，仅多一个 force: true（后端幂等开关，本层不改契约）。
+    // 返回 'force' 表示被幂等规则拦下（409 已投稿过），由调用方弹确认框，不走通用错误提示。
+    const doSubmit = async (force) => {
         // 标签不满足「1–10 个、逗号拼接 ≤200 字」时阻止提交并说明原因，不静默拦下
         if (publishTagsError.value) {
             window.ElementPlus.ElMessage.warning(publishTagsError.value);
@@ -407,7 +410,8 @@ export function usePublish() {
                     // 立即发布传 null（后端按「不定时」处理）；只有定时模式才传时间串
                     timing: publishTimingMode.value === 'timing' ? (publishTiming.value || null) : null,
                     season_id: publishSeasonId.value || null,
-                    copyright: publishCopyright.value
+                    copyright: publishCopyright.value,
+                    force: !!force
                 })
             });
             const data = await res.json().catch(() => ({}));
@@ -420,7 +424,11 @@ export function usePublish() {
             }
             // 其余非 2xx：业务失败（幂等拒绝、视频缺失、B站 报错等），原样透出 detail
             if (!res.ok) {
-                window.ElementPlus.ElMessage.error('投稿失败: ' + (data.detail || ('HTTP ' + res.status)));
+                const detail = String(data.detail || ('HTTP ' + res.status));
+                // 幂等拒绝：单条投稿交给调用方弹「仍要重发」确认框，这里不弹错误提示，
+                // 避免和二次确认框叠在一起。force 重试仍被拒就正常报错，不再循环。
+                if (!force && res.status === 409 && detail.includes('已投稿过')) return 'force';
+                window.ElementPlus.ElMessage.error('投稿失败: ' + detail);
                 return;
             }
 
@@ -440,6 +448,30 @@ export function usePublish() {
         } finally {
             publishSubmitting.value = false;
         }
+    };
+
+    // 投稿入口（模板 @click 直接调它，保持无参签名，避免把 MouseEvent 当 force 传下去）：
+    // 先按正常流程提交；被幂等规则拦下（409 已投稿过）时弹二次确认，确认后带 force: true 重发一次。
+    // 批量场景没有这条路径——批量遇到 409 仍按拒绝/跳过处理，不带 force。
+    const submitPublish = async () => {
+        const result = await doSubmit(false);
+        if (result !== 'force') return;
+        try {
+            await window.ElementPlus.ElMessageBox.confirm(
+                '该视频已投稿过，继续将在 B站 生成一条重复稿件，旧稿需自行删除。',
+                '确认强制重发？',
+                {
+                    confirmButtonText: '仍要重发',
+                    cancelButtonText: '取消',
+                    type: 'warning'
+                }
+            );
+        } catch (e) {
+            // 关掉确认框 / 点取消：什么都不做，保持原状
+            window.ElementPlus.ElMessage.info('已取消重发');
+            return;
+        }
+        await doSubmit(true);
     };
 
     // 轮询发布进度；404 说明记录不存在，立即停，不做无效循环
