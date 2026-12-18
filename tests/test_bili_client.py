@@ -118,9 +118,13 @@ def test_youtube_source_url_from_filename():
 # ==================== P2：定时 ====================
 
 def test_build_archive_payload_timing_is_second_timestamp():
-    """定时按秒级时间戳进 body：2026-12-19 19:00 +08:00 → 1797678000。"""
+    """定时按秒级时间戳进 body 的 `dtime`：2026-12-19 19:00 +08:00 → 1797678000。"""
     timing = datetime(2026, 12, 19, 19, 0, 0, tzinfo=timezone(timedelta(hours=8)))
-    assert payload(timing=timing)["timing"] == 1797678000
+    body = payload(timing=timing)
+    assert body["dtime"] == 1797678000
+    assert len(str(body["dtime"])) == 10, "dtime 必须是 10 位秒级时间戳"
+    # B站 只认 dtime，旧键 timing 会被静默忽略，绝不能再出现在 body 里
+    assert "timing" not in body
 
 
 def test_naive_timing_is_local_not_utc():
@@ -130,8 +134,8 @@ def test_naive_timing_is_local_not_utc():
 
 
 def test_build_archive_payload_immediate_publish_uses_zero_timing():
-    """不传 timing = 立即发布，body 里是 0（B站 web 端同款默认值）。"""
-    assert payload()["timing"] == 0
+    """不传 timing = 立即发布，body 里是 dtime=0（B站 web 端同款默认值）。"""
+    assert payload()["dtime"] == 0
 
 
 # ==================== P2：合集 ====================

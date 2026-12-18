@@ -340,6 +340,56 @@ def test_submit_archive_keeps_business_error_without_fallback():
     assert len(calls) == 1, "业务错误不许用回退接口重投一次"
 
 
+def test_submit_archive_scheduled_uses_legacy_add_first():
+    """定时发布（dtime > 0）必须先走 add：add/v3 会静默忽略 dtime，导致变成立即发布。"""
+    seen = []
+
+    def handler(method, url, kwargs):
+        seen.append(url)
+        return FakeResponse({"code": 0, "data": {"bvid": "BV1", "aid": 1, "cid": 2}})
+
+    sess = FakeSession(handler)
+    sess.cookies = {"bili_jct": "jct-token"}
+    assert client.submit_archive(sess, {"title": "t", "dtime": 1797678000})["bvid"] == "BV1"
+    assert seen == ["https://member.bilibili.com/x/vu/web/add"]
+    assert sess.calls[0]["json"] == {"title": "t", "dtime": 1797678000}
+    assert sess.calls[0]["params"] == {"csrf": "jct-token"}
+
+
+def test_submit_archive_immediate_uses_add_v3_first():
+    """立即发布（dtime = 0）保持已验证路径：add/v3 优先。"""
+    seen = []
+
+    def handler(method, url, kwargs):
+        seen.append(url)
+        return FakeResponse({"code": 0, "data": {"bvid": "BV1", "aid": 1, "cid": 2}})
+
+    sess = FakeSession(handler)
+    sess.cookies = {"bili_jct": "jct-token"}
+    client.submit_archive(sess, {"title": "t", "dtime": 0})
+    assert seen == ["https://member.bilibili.com/x/vu/web/add/v3"]
+
+
+def test_submit_archive_scheduled_falls_back_to_add_v3_on_code_minus_one():
+    """定时路径下 add 返回 -1 才回退 add/v3，且回退请求仍带 dtime。"""
+    seen = []
+
+    def handler(method, url, kwargs):
+        seen.append(url)
+        if url.endswith("/x/vu/web/add"):
+            return FakeResponse({"code": -1, "message": "接口不存在"})
+        return FakeResponse({"code": 0, "data": {"bvid": "BV1", "aid": 1, "cid": 2}})
+
+    sess = FakeSession(handler)
+    sess.cookies = {"bili_jct": "jct-token"}
+    assert client.submit_archive(sess, {"title": "t", "dtime": 1797678000})["bvid"] == "BV1"
+    assert seen == [
+        "https://member.bilibili.com/x/vu/web/add",
+        "https://member.bilibili.com/x/vu/web/add/v3",
+    ]
+    assert sess.calls[-1]["json"]["dtime"] == 1797678000
+
+
 def test_run_publish_sends_upos_filename_to_archive(monkeypatch, tmp_path):
     """编排层必须把 upos_uri 派生名当 videos[].filename，而不是原始视频文件名。"""
     video = write_video(tmp_path, "Some Video [dQw4w9WgXcQ].mp4", size=6)

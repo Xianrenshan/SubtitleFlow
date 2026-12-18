@@ -6,7 +6,8 @@
 - 错误一律抛 `BiliAPIError`，原始 code / message 原样保留，绝不吞；
 - 分片上传协议会随 B站 改动（方案第 13 节风险表），全部逻辑收口在 `upload_chunks`。
 
-定时（P2）：`timing` 走秒级时间戳，naive datetime 一律按服务器本地时区（北京时间）解释。
+定时（P2）：入参 `timing` 是秒级时间戳，落进 body 的键是 `dtime`（B站 只认这个，
+发 `timing` 会被静默忽略、变成立即发布），naive datetime 一律按服务器本地时区（北京时间）解释。
 合集（P2）：投稿 body 带 `season_id`；被拒时由 service 去掉字段重投并走 `add_to_season` 兜底。
 """
 import base64
@@ -22,6 +23,9 @@ from backend.covers import extract_video_id  # noqa: F401  纯函数直接复用
 
 BILI_API = "https://api.bilibili.com"
 BILI_MEMBER = "https://member.bilibili.com"
+
+SUBMIT_ADD_URL = f"{BILI_MEMBER}/x/vu/web/add"
+SUBMIT_ADD_V3_URL = f"{BILI_MEMBER}/x/vu/web/add/v3"
 
 DEFAULT_TIMEOUT = 30
 UPLOAD_TIMEOUT = 120          # 分片 PUT 比普通接口慢得多
@@ -176,8 +180,10 @@ def build_archive_payload(*, title: str, filename: str, cid: int, desc: str = ""
     - `copyright=2`（转载）必须带 `source`，否则 B站 直接拒稿，所以这里硬校验；
     - `subtitle.open=1` 表示**不启用** CC 字幕（本项目的字幕已烧录进画面）；
     - `filename` 与 `cid` 来自 preupload：filename 是视频文件名，cid 就是 biz_id；
-    - `timing` 是秒级时间戳，0 = 立即发布；`season_id` 带进 body（B站 是否认这个字段
-      见 docs/bilibili-upload-plan.md 4.3，待实测，不认时由 service 走兜底接口）。
+    - 入参 `timing`（秒级时间戳，0 = 立即发布）输出到 body 的键是 `dtime`：B站 投稿接口
+      只认 `dtime`，发 `timing` 会被静默忽略成立即发布（biliup Data 类同名字段，10 位秒）；
+    - `season_id` 带进 body（B站 是否认这个字段见 docs/bilibili-upload-plan.md 4.3，
+      待实测，不认时由 service 走兜底接口）。
     """
     title = (title or "").strip()
     if not title:
@@ -203,7 +209,7 @@ def build_archive_payload(*, title: str, filename: str, cid: int, desc: str = ""
         "tag": tag or "",
         "desc_format_id": 9999,
         "desc": desc or "",
-        "timing": timing_to_epoch_seconds(timing),
+        "dtime": timing_to_epoch_seconds(timing),
         "recreate": -1,
         "dynamic": "",
         "interactive": 0,
@@ -505,20 +511,30 @@ def _part_etag(resp: requests.Response) -> str:
 def submit_archive(sess: requests.Session, payload: dict) -> dict:
     """投稿。成功返回 `{bvid, aid, cid}`；失败抛 BiliAPIError（-101 / -111 会被分流）。
 
-    地址优先 `x/vu/web/add/v3`；返回 404 或 code=-1 时回退到 `x/vu/web/add?csrf=<bili_jct>`
-    （biliup 用的就是 `add`）。其余错误（Cookie 失效、csrf、业务拒稿）不回退，
-    原样抛出——回退只会把真实错误掩盖成第二次失败。
+    接口顺序按 `payload["dtime"]` 分：
+    - 定时（dtime > 0）：先走 `x/vu/web/add?csrf=<bili_jct>`（biliup 验证过支持 dtime 的路径），
+      返回 404 或 code=-1 时回退 `x/vu/web/add/v3`；
+    - 立即（dtime = 0）：先走 `x/vu/web/add/v3`（已实测可用），失败再回退 `add`。
+    其余错误（Cookie 失效、csrf、业务拒稿）不回退，原样抛出——回退只会把真实错误掩盖成
+    第二次失败。
     """
     csrf = _csrf(sess)
+    dtime = _as_int(payload.get("dtime")) or 0
+    if dtime > 0:
+        first_name, first_url = "add", SUBMIT_ADD_URL
+        fallback_name, fallback_url = "add/v3", SUBMIT_ADD_V3_URL
+    else:
+        first_name, first_url = "add/v3", SUBMIT_ADD_V3_URL
+        fallback_name, fallback_url = "add", SUBMIT_ADD_URL
+    print(f"[publish] 投稿接口 {first_name}，dtime={dtime}（0 = 立即发布）")
     try:
-        data = _request_json(sess, "POST", f"{BILI_MEMBER}/x/vu/web/add/v3",
-                             params={"csrf": csrf}, json=payload)
+        data = _request_json(sess, "POST", first_url, params={"csrf": csrf}, json=payload)
     except BiliAPIError as exc:
         if exc.code != -1 and exc.http_status != 404:
             raise
-        print(f"[publish] ⚠️ add/v3 不可用（code={exc.code} / HTTP {exc.http_status}），回退 add")
-        data = _request_json(sess, "POST", f"{BILI_MEMBER}/x/vu/web/add",
-                             params={"csrf": csrf}, json=payload)
+        print(f"[publish] ⚠️ {first_name} 不可用（code={exc.code} / HTTP {exc.http_status}），"
+              f"回退 {fallback_name}")
+        data = _request_json(sess, "POST", fallback_url, params={"csrf": csrf}, json=payload)
     if not isinstance(data, dict):
         raise BiliAPIError(-1, "投稿返回格式异常")
     return {"bvid": data.get("bvid"), "aid": data.get("aid"), "cid": data.get("cid")}
