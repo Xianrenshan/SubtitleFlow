@@ -1,0 +1,155 @@
+"""发布编排：上传 → 投稿，进度回写 PublishRecord。
+
+硬约束（AGENTS.md / 方案第 4.4 节）：
+- 发布失败**只改 PublishRecord**，绝不碰 TaskDB 的任何字段；
+- B站 调用全是阻塞 IO，统一放进 `asyncio.to_thread`；
+- 上传线程里的进度回调通过 `run_coroutine_threadsafe` 回到事件循环写库。
+"""
+import asyncio
+from pathlib import Path
+
+from sqlalchemy import select, update
+
+from backend.config import config_manager
+from backend.database import AsyncSessionLocal
+from backend.models import PublishRecord
+from backend.publishing import client
+
+DEFAULT_CHUNK_MB = 8
+
+
+class PublishError(Exception):
+    """提交前就能判定的业务错误（凭证缺失、视频不存在等）。"""
+
+
+def bili_settings() -> dict:
+    """读 `bili` 段；缺段或类型不对退回空字典，不炸。"""
+    section = config_manager.get_all().get("bili")
+    return section if isinstance(section, dict) else {}
+
+
+def bili_credentials() -> tuple[str, str]:
+    """取 Cookie。缺任一项立刻抛错——不允许先建记录再在后台失败。"""
+    bili = bili_settings()
+    sessdata = (bili.get("sessdata") or "").strip()
+    bili_jct = (bili.get("bili_jct") or "").strip()
+    if not sessdata or not bili_jct:
+        raise PublishError("未配置 B站 Cookie（SESSDATA / bili_jct），请先到系统配置页填写")
+    return sessdata, bili_jct
+
+
+async def load_publish(publish_id: str) -> PublishRecord | None:
+    async with AsyncSessionLocal() as session:
+        result = await session.execute(
+            select(PublishRecord).where(PublishRecord.publish_id == publish_id))
+        return result.scalar_one_or_none()
+
+
+async def update_publish(publish_id: str, **fields) -> None:
+    if not fields:
+        return
+    async with AsyncSessionLocal() as session:
+        await session.execute(
+            update(PublishRecord).where(PublishRecord.publish_id == publish_id).values(**fields))
+        await session.commit()
+
+
+async def run_publish(publish_id: str, source_url: str) -> None:
+    """后台任务：封面 → 预上传 → 分片上传 → 投稿，全程回写进度。
+
+    `source_url` 在提交时由任务原始文件名推导（转载必须带来源），
+    这里不再读 TaskDB，避免与任务状态机产生任何耦合。
+    """
+    record = await load_publish(publish_id)
+    if record is None:
+        print(f"[publish] ⚠️ 发布记录不存在，放弃: {publish_id}")
+        return
+
+    loop = asyncio.get_running_loop()
+    last_written = {"pct": -1}
+
+    def report(sent: int, total: int) -> None:
+        """上传线程里的进度回调：只在百分比变化 ≥2 时写库，别把库当计数器刷。"""
+        pct = int(sent * 85 / total) if total else 0
+        pct = max(0, min(89, pct))
+        if pct - last_written["pct"] < 2:
+            return
+        last_written["pct"] = pct
+        asyncio.run_coroutine_threadsafe(update_publish(publish_id, progress=pct), loop)
+
+    try:
+        sessdata, bili_jct = bili_credentials()
+        video = Path(record.video_path)
+        if not video.is_file():
+            raise PublishError(f"视频文件不存在: {record.video_path}")
+
+        chunk_mb = int(bili_settings().get("chunk_size_mb") or DEFAULT_CHUNK_MB)
+        chunk_bytes = max(chunk_mb, 1) * 1024 * 1024
+
+        sess = client.make_session(sessdata, bili_jct)
+        await update_publish(publish_id, status="uploading", progress=0, error_message=None)
+        print(f"[publish] ▶️ 开始投稿 {publish_id[:8]}: {video.name}")
+
+        # 先自检 Cookie：-101 在这一步就暴露，不用等传完 1GB 文件
+        await asyncio.to_thread(client.check_login, sess)
+
+        cover_url = ""
+        if record.cover_path and Path(record.cover_path).is_file():
+            cover_url = await asyncio.to_thread(client.upload_cover, sess, record.cover_path)
+        else:
+            print(f"[publish] ⚠️ 无封面，按无封面投稿: {record.cover_path}")
+
+        pre = await asyncio.to_thread(client.preupload, sess, str(video))
+        await asyncio.to_thread(client.upload_chunks, sess, pre, str(video),
+                                chunk_size=chunk_bytes, on_progress=report)
+
+        await update_publish(publish_id, status="submitting", progress=90)
+        season_id = record.season_id or None
+        payload = client.build_archive_payload(
+            title=record.title,
+            desc=record.summary or "",
+            tid=record.tid or 0,
+            tag=record.tags or "",
+            filename=video.name,
+            cid=pre["biz_id"],
+            cover=cover_url,
+            source=source_url,
+            timing=record.timing,
+            season_id=season_id,
+        )
+        season_fallback = False
+        try:
+            result = await asyncio.to_thread(client.submit_archive, sess, payload)
+        except client.BiliAPIError as exc:
+            # add/v3 认不认 season_id 待实测（方案 4.3）：被拒时去掉该字段重投一次，
+            # 成功后再走 add_to_season 兜底，不让合集字段把整条稿子判死。
+            if not season_id or exc.kind != client.KIND_OTHER or "season_id" not in payload:
+                raise
+            print(f"[publish] ⚠️ 带 season_id 投稿被拒（code={exc.code}），去掉字段重投 {publish_id[:8]}")
+            payload.pop("season_id", None)
+            result = await asyncio.to_thread(client.submit_archive, sess, payload)
+            season_fallback = True
+        await update_publish(publish_id, status="submitted", progress=100,
+                             bvid=result.get("bvid"), aid=result.get("aid"),
+                             cid=result.get("cid") or pre["biz_id"])
+        print(f"[publish] ✅ 投稿成功 {publish_id[:8]}: BV={result.get('bvid')}")
+
+        if season_fallback:
+            try:
+                await asyncio.to_thread(client.add_to_season, sess, result.get("aid"),
+                                        result.get("cid") or pre["biz_id"], season_id)
+                print(f"[publish] ✅ 已加入合集 {season_id}: {publish_id[:8]}")
+            except Exception as exc:  # 合集失败不推翻投稿：status 保持 submitted
+                message = exc.user_message() if isinstance(exc, client.BiliAPIError) else str(exc)
+                print(f"[publish] ⚠️ 加入合集失败 {publish_id[:8]}: {message}")
+                await update_publish(publish_id,
+                                     error_message=f"投稿成功，但加入合集失败: {message}")
+    except client.BiliAPIError as exc:
+        print(f"[publish] ❌ B站错误 {publish_id[:8]}: code={exc.code} message={exc.message}")
+        await update_publish(publish_id, status="failed", error_message=exc.user_message())
+    except PublishError as exc:
+        await update_publish(publish_id, status="failed", error_message=str(exc))
+    except Exception as exc:  # 网络中断等意外：写进 error_message，不静默
+        print(f"[publish] ❌ 发布失败 {publish_id[:8]}: {exc!r}")
+        await update_publish(publish_id, status="failed",
+                             error_message=f"{type(exc).__name__}: {exc}")

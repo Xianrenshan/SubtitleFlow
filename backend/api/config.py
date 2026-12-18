@@ -79,6 +79,14 @@ class IntroConfig(BaseModel):
     enable: bool = False
     video_path: str = ""
 
+class BiliConfig(BaseModel):
+    enabled: bool = False
+    sessdata: str = ""            # 等同账号密码，任何情况下不得明文下发
+    bili_jct: str = ""            # csrf，同上
+    default_tid: int = 0          # 默认分区
+    default_season_id: int = 0    # 默认合集（0 = 不进合集）
+    chunk_size_mb: int = 8        # 分片大小（P1 上传用）
+
 class ConfigUpdate(BaseModel):
     # 未知情报必须吵出来：曾经出现过前端提交 `subtitle` 而后端只认 `subtitle_reconstruction`，
     # 默认"忽略多余键"让接口返回 200 却什么都没写，整节调参静默失效。
@@ -93,10 +101,14 @@ class ConfigUpdate(BaseModel):
     subtitle_reconstruction: Optional[SubtitleReconstructionConfig] = None
     logo_path: Optional[str] = None
     intro: Optional[IntroConfig] = None
+    bili: Optional[BiliConfig] = None
 
 
 # 密钥只在服务端落地，绝不下发原文：本服务绑 0.0.0.0 供手机/平板访问，任何同网段访客都能 GET 到配置。
 MASK_PREFIX = "****"
+
+# B站 凭证：等同账号密码，与在线 API 密钥同一套掩码规则
+_BILI_SECRET_KEYS = ("sessdata", "bili_jct")
 
 
 def _mask_key(value: str) -> str:
@@ -114,6 +126,11 @@ def _mask_secrets(config: dict) -> dict:
         for fb in api.get("fallbacks") or []:
             if isinstance(fb, dict) and fb.get("api_key"):
                 fb["api_key"] = _mask_key(fb["api_key"])
+    bili = config.get("bili")
+    if isinstance(bili, dict):
+        for key in _BILI_SECRET_KEYS:
+            if bili.get(key):
+                bili[key] = _mask_key(bili[key])
     return config
 
 
@@ -151,6 +168,20 @@ def _restore_masked_keys(changes: dict, current: dict) -> None:
             fb["api_key"] = match.get("api_key", "")
 
 
+def _restore_bili_secrets(changes: dict, current: dict) -> None:
+    """B站 凭证的掩码还原：用户没动那一栏时，不能用掩码值覆盖真实 Cookie。
+
+    sessdata / bili_jct 直接决定登录态，写进 "****abcd" 等于把配置毁掉。
+    """
+    changed = changes.get("bili")
+    if not isinstance(changed, dict):
+        return
+    current_bili = current.get("bili") or {}
+    for key in _BILI_SECRET_KEYS:
+        if _is_masked(changed.get(key)):
+            changed[key] = current_bili.get(key, "")
+
+
 @router.get("/config")
 async def get_config():
     return _mask_secrets(config_manager.get_all())
@@ -160,6 +191,8 @@ async def update_config(update: ConfigUpdate):
     changes = update.model_dump(exclude_unset=True)
     if not changes:
         raise HTTPException(400, "没有提供要更新的配置")
-    _restore_masked_keys(changes, config_manager.get_all())
+    current = config_manager.get_all()
+    _restore_masked_keys(changes, current)
+    _restore_bili_secrets(changes, current)
     config_manager.update(changes)
     return {"status": "ok", "message": "配置已更新"}

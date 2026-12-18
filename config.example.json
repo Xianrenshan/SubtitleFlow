@@ -62,5 +62,13 @@
   "intro": {
     "enable": false,
     "video_path": ""
+  },
+  "bili": {
+    "enabled": false,
+    "sessdata": "",
+    "bili_jct": "",
+    "default_tid": 0,
+    "default_season_id": 0,
+    "chunk_size_mb": 8
   }
 }

@@ -8,6 +8,7 @@ import { useUpload } from './modules/useUpload.js';
 import { useHistory } from './modules/useHistory.js';
 import { useCrop } from './modules/useCrop.js';
 import { useCover } from './modules/useCover.js';
+import { usePublish } from './modules/usePublish.js';
 
 const { ref, reactive, onMounted, onUnmounted, defineAsyncComponent, provide, inject, watch, computed } = window.Vue;
 
@@ -61,6 +62,17 @@ const CropDialog = defineAsyncComponent(async () => {
     };
 });
 
+const PublishDialog = defineAsyncComponent(async () => {
+    const html = await fetch('./templates/publish-dialog.html').then(r => r.text());
+    return {
+        template: html,
+        setup() {
+            const store = inject('store');
+            return { ...store };
+        }
+    };
+});
+
 /* ==================== 2. 主 App 创建与挂载 ==================== */
 
 const app = window.Vue.createApp({
@@ -68,7 +80,8 @@ const app = window.Vue.createApp({
         UploadTab,
         HistoryTab,
         ConfigTab,
-        CropDialog
+        CropDialog,
+        PublishDialog
     },
     setup() {
         const activeTab = ref('main');
@@ -201,6 +214,8 @@ const app = window.Vue.createApp({
         const cropModule = useCrop(historyModule.fetchHistory, historyModule.historyTasks);
         // 封面补传：只写 cover_path，与状态机解耦（契约 docs/product-contracts.md「封面」）
         const coverModule = useCover(historyModule.fetchHistory);
+        // 发布弹窗：读 _publish.json + 投稿（P2 起含定时与合集）
+        const publishModule = usePublish();
 
         const { fetchHistory } = historyModule;
 
@@ -286,7 +301,8 @@ const app = window.Vue.createApp({
             ...uploadModule,
             ...historyModule,
             ...cropModule,
-            ...coverModule
+            ...coverModule,
+            ...publishModule
         };
 
         // 修复 resetMain 对 uploadModule 的引用
@@ -364,6 +380,7 @@ const app = window.Vue.createApp({
                 uploadModule.clearPolling();
             }
             cropModule.clearCropPolling();
+            publishModule.clearPublishPolling();
             window.removeEventListener('beforeunload', uploadModule.handleBeforeUnload);
         });
 

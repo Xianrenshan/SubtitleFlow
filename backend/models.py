@@ -83,3 +83,30 @@ class CropRecord(Base):
     output_path = Column(String, nullable=True)
     error_message = Column(String, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
+
+
+# ==================== 发布记录模型（B站投稿，契约 docs/bilibili-upload-plan.md 3.2） ====================
+
+class PublishRecord(Base):
+    """一次投稿尝试。与 TaskDB 完全解耦：发布失败只改这里，不动任务状态机。"""
+    __tablename__ = "publishes"
+
+    publish_id = Column(String, primary_key=True)
+    task_id = Column(String, nullable=False, index=True)
+    crop_id = Column(String, nullable=True)        # 空 = 原版视频
+    video_path = Column(String, nullable=False)    # 提交时实际使用的文件绝对路径
+    title = Column(String, nullable=False)
+    summary = Column(String, nullable=True)
+    tags = Column(String, nullable=True)           # 逗号分隔
+    tid = Column(Integer, nullable=True)           # 分区
+    cover_path = Column(String, nullable=True)
+    timing = Column(DateTime, nullable=True)       # 空 = 立即发布
+    season_id = Column(Integer, nullable=True)     # 合集
+    status = Column(String, default="draft")       # draft/uploading/submitting/submitted/published/failed
+    progress = Column(Integer, default=0)          # 0-100，上传/提交进度
+    bvid = Column(String, nullable=True)
+    aid = Column(Integer, nullable=True)
+    cid = Column(Integer, nullable=True)
+    error_message = Column(String, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)

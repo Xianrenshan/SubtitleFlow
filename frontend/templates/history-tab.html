@@ -38,6 +38,7 @@
           <el-button size="small" @click="downloadHistoryFile(item.task_id, 'meta')" v-if="item.output_meta">📄 元数据</el-button>
           <el-button size="small" @click="downloadHistoryFile(item.task_id, 'cover')" v-if="item.cover_path">🖼 封面</el-button>
           <el-button size="small" type="primary" plain @click="openCropDialog(item.task_id)" v-if="item.status === 'success'">✂️ 裁剪</el-button>
+          <el-button size="small" type="primary" plain @click="openPublishDialog(item.task_id)" v-if="item.status === 'success'">📤 发布</el-button>
         </template>
         <el-button size="small" type="warning" plain @click="reprocessTask(item.task_id)" v-if="item.status === 'success' || item.status === 'failed' || item.status === 'cancelled'"> 重新制作 </el-button>
         <el-button size="small" type="danger" plain @click="stopTask(item.task_id)" v-if="item.status === 'pending' || item.status === 'processing' || item.status === 'uploading'"> 停止 </el-button>

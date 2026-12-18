@@ -1,0 +1,335 @@
+"""发布（B站投稿）接口。
+
+P0：读文案文件、读发布记录。
+P1：落地投稿（上传 → 投稿在后台跑）、进度查询、分区与 Cookie 自检。
+P2：定时发布（+2 小时 ~ +15 天，北京时间）与合集下拉。
+契约见 docs/bilibili-upload-plan.md 第 4.3 / 4.4 节。
+
+三条硬约束：
+- 永不把 `bili.sessdata` / `bili.bili_jct` 下发到前端（等同账号密码）；
+- 发布失败只改 PublishRecord，绝不碰 TaskDB 的任何字段；
+- 未配置 Cookie 时提交必须明确 401，不能 500，也不能假装成功。
+"""
+import asyncio
+import uuid
+from datetime import datetime, timedelta
+from pathlib import Path
+
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel
+from sqlalchemy import select
+
+from backend.config import config_manager
+from backend.database import AsyncSessionLocal, get_crop, get_crops, get_task
+from backend.models import PublishRecord
+from backend.publishing import client
+from backend.publishing.draft import parse_publish_json, publish_json_path
+from backend.publishing.service import (
+    PublishError,
+    bili_credentials,
+    load_publish,
+    run_publish,
+)
+
+router = APIRouter()
+
+# 占位状态：上传中/投稿中也算，同一 (task_id, crop_id) 不许重复提交；
+# failed 刻意不纳入——失败后要能直接重试。
+_BLOCKING_STATUSES = ("uploading", "submitting", "submitted", "published")
+
+# 定时发布窗口：B站 侧规则，前端只是提前拦，后端才是准绳。
+MIN_TIMING_LEAD = timedelta(hours=2)
+MAX_TIMING_LEAD = timedelta(days=15)
+
+
+class PublishSubmitRequest(BaseModel):
+    task_id: str
+    crop_id: str | None = None
+    title: str
+    summary: str | None = None
+    tags: str | None = None
+    tid: int | None = None
+    cover_path: str | None = None
+    timing: datetime | None = None   # 定时发布；naive 按服务器本地时区（北京时间）解释
+    season_id: int | None = None     # 合集；0 / 空 = 不进合集
+    force: bool = False
+
+
+def _bili_section() -> dict:
+    """读取 `bili` 段；缺段或写错不炸，退回模板默认值（config.example.json）。"""
+    config = config_manager.get_all()
+    bili = config.get("bili")
+    return bili if isinstance(bili, dict) else {}
+
+
+def _publish_to_dict(record: PublishRecord) -> dict:
+    return {
+        "publish_id": record.publish_id,
+        "task_id": record.task_id,
+        "crop_id": record.crop_id,
+        "video_path": record.video_path,
+        "title": record.title,
+        "status": record.status,
+        "progress": record.progress,
+        "bvid": record.bvid,
+        "aid": record.aid,
+        "cid": record.cid,
+        "timing": record.timing.isoformat() if record.timing else None,
+        "season_id": record.season_id,
+        "error_message": record.error_message,
+        "created_at": record.created_at.isoformat() if record.created_at else None,
+        "updated_at": record.updated_at.isoformat() if record.updated_at else None,
+    }
+
+
+def normalize_timing(timing: datetime) -> datetime:
+    """统一成服务器本地时间（北京时间）的 naive datetime。
+
+    naive 一律按本地时区解释，**不当作 UTC**：前端日期选择器给的是不带时区的本地时间，
+    当 UTC 处理会整体偏 8 小时。aware 的先转到本机时区再抹掉 tzinfo。
+    """
+    if timing.tzinfo is not None:
+        return timing.astimezone().replace(tzinfo=None)
+    return timing
+
+
+def validate_timing(timing: datetime) -> datetime:
+    """校验定时窗口（+2h ~ +15 天），越界 400 并说明规则；返回归一化后的本地时间。"""
+    local = normalize_timing(timing)
+    now = datetime.now()   # 服务器本地时间（本机为北京时间）
+    earliest, latest = now + MIN_TIMING_LEAD, now + MAX_TIMING_LEAD
+    if local < earliest:
+        raise HTTPException(
+            400,
+            f"定时发布时间必须晚于当前时间 2 小时（北京时间），最早可选 "
+            f"{earliest:%Y-%m-%d %H:%M:%S}")
+    if local > latest:
+        raise HTTPException(
+            400,
+            f"定时发布时间不能超过当前时间 15 天（北京时间），最晚可选 "
+            f"{latest:%Y-%m-%d %H:%M:%S}")
+    return local
+
+
+def _bili_http_error(exc: client.BiliAPIError) -> HTTPException:
+    """B站 错误 → HTTP：-101 → 401，-111 → 400，其余原样透出 code 与 message。"""
+    if exc.kind == client.KIND_COOKIE_EXPIRED:
+        return HTTPException(401, "Cookie 已失效，请重新获取 SESSDATA")
+    if exc.kind == client.KIND_CSRF_INVALID:
+        return HTTPException(400, "csrf 校验失败，请重新获取 bili_jct")
+    return HTTPException(502, f"B站返回错误 {exc.code}: {exc.message}")
+
+
+async def _publishes_of_task(task_id: str) -> list[PublishRecord]:
+    async with AsyncSessionLocal() as session:
+        result = await session.execute(
+            select(PublishRecord)
+            .where(PublishRecord.task_id == task_id)
+            .order_by(PublishRecord.created_at.desc())
+        )
+        return list(result.scalars().all())
+
+
+async def _find_blocking_publish(task_id: str, crop_id: str | None) -> PublishRecord | None:
+    """幂等校验：同一 (task_id, crop_id) 已有已投稿记录时不许再发。"""
+    async with AsyncSessionLocal() as session:
+        stmt = select(PublishRecord).where(
+            PublishRecord.task_id == task_id,
+            PublishRecord.status.in_(_BLOCKING_STATUSES),
+        )
+        stmt = stmt.where(PublishRecord.crop_id.is_(None) if not crop_id
+                          else PublishRecord.crop_id == crop_id)
+        result = await session.execute(stmt.order_by(PublishRecord.created_at.desc()))
+        return result.scalars().first()
+
+
+@router.get("/publish/draft/{task_id}")
+async def get_publish_draft(task_id: str):
+    """一次拿全弹窗所需数据：文案、校验错误、视频源、裁剪版、封面、发布记录。"""
+    task = await get_task(task_id)
+    if not task:
+        raise HTTPException(404, "任务不存在")
+
+    source_name = task.original_filename or task.input_video_path or ""
+    draft_path = publish_json_path(task_id, source_name)
+
+    draft, errors = None, []
+    if draft_path.is_file():
+        try:
+            draft, errors = parse_publish_json(draft_path.read_text(encoding="utf-8"))
+        except OSError as exc:
+            errors = [f"读取文案文件失败: {exc}"]
+
+    crops = [
+        {
+            "crop_id": crop.crop_id,
+            "output_path": crop.output_path,
+            "status": crop.status,
+            "created_at": crop.created_at.isoformat() if crop.created_at else None,
+        }
+        for crop in await get_crops(task_id)
+        if crop.status == "success" and crop.output_path
+    ]
+
+    bili = _bili_section()
+    original = task.output_video_path
+    return {
+        "task_id": task_id,
+        "has_draft": draft is not None,
+        "draft": draft,
+        "errors": errors,
+        # 视频源：原版是否存在由前端展示，裁掉广告版在 crops 里
+        "video": {"original": original,
+                  "exists": bool(original) and Path(original).is_file()},
+        "crops": crops,
+        "cover": task.cover_path,
+        "publishes": [_publish_to_dict(r) for r in await _publishes_of_task(task_id)],
+        # 只给默认值，凭证永不下发
+        "bili": {
+            "enabled": bool(bili.get("enabled", False)),
+            "default_tid": int(bili.get("default_tid") or 0),
+            "default_season_id": int(bili.get("default_season_id") or 0),
+        },
+    }
+
+
+@router.get("/publish/by-task/{task_id}")
+async def list_publishes_by_task(task_id: str):
+    """该任务的全部发布记录（卡片上展示「已发布 BVxxxx」用）。"""
+    task = await get_task(task_id)
+    if not task:
+        raise HTTPException(404, "任务不存在")
+    return {
+        "task_id": task_id,
+        "publishes": [_publish_to_dict(r) for r in await _publishes_of_task(task_id)],
+    }
+
+
+@router.post("/publish/submit")
+async def submit_publish(req: PublishSubmitRequest):
+    """建发布记录 + 起后台任务，立即返回 publish_id；B站 调用全在后台线程。"""
+    task = await get_task(req.task_id)
+    if not task:
+        raise HTTPException(404, "任务不存在")
+
+    crop_id = req.crop_id or None   # 空串等同于原版，避免同一个视频被算成两个占位
+
+    # 1. 视频源存在性：裁剪版必须是该任务下已完成的产物
+    video_path = task.output_video_path
+    if crop_id:
+        crop = await get_crop(crop_id)
+        if not crop or crop.task_id != req.task_id:
+            raise HTTPException(404, "裁剪版本不存在")
+        if crop.status != "success" or not crop.output_path:
+            raise HTTPException(400, "该裁剪版本尚未完成，不能投稿")
+        video_path = crop.output_path
+    if not video_path or not Path(video_path).is_file():
+        raise HTTPException(404, f"视频文件不存在，请先重新压制: {video_path or '未生成'}")
+
+    # 2. 标题与转载来源（copyright=2 必须带 source）
+    title = (req.title or "").strip()
+    if not title:
+        raise HTTPException(400, "标题不能为空")
+    source_url = client.youtube_source_url(
+        task.original_filename or task.input_video_path or "")
+    if not source_url:
+        raise HTTPException(
+            400, "文件名里找不到 11 位视频 ID，无法生成转载来源（B站 转载投稿必须填源地址）")
+
+    # 3. 定时发布：越界 400（前端也会拦，但这里才是准绳）
+    timing = validate_timing(req.timing) if req.timing is not None else None
+
+    # 4. Cookie：缺配置 → 401（不是 500，也不假装提交成功）
+    try:
+        bili_credentials()
+    except PublishError as exc:
+        raise HTTPException(401, str(exc))
+
+    # 5. 幂等：同一视频不允许重复投稿，除非显式 force
+    if not req.force:
+        blocking = await _find_blocking_publish(req.task_id, crop_id)
+        if blocking:
+            raise HTTPException(
+                409,
+                f"该视频已投稿过（{blocking.status}，BV {blocking.bvid or '—'}），"
+                f"确需重发请带 force=true",
+            )
+
+    publish_id = str(uuid.uuid4())
+    async with AsyncSessionLocal() as session:
+        session.add(PublishRecord(
+            publish_id=publish_id,
+            task_id=req.task_id,
+            crop_id=crop_id,
+            video_path=str(Path(video_path).resolve()),
+            title=title,
+            summary=req.summary,
+            tags=req.tags,
+            tid=req.tid,
+            cover_path=req.cover_path,
+            timing=timing,
+            season_id=req.season_id or None,
+            status="uploading",
+            progress=0,
+        ))
+        await session.commit()
+
+    asyncio.create_task(run_publish(publish_id, source_url))
+    return {"publish_id": publish_id, "status": "uploading"}
+
+
+@router.get("/publish/{publish_id}")
+async def get_publish(publish_id: str):
+    """弹窗轮询用：状态、进度、BV 号、失败原因。"""
+    record = await load_publish(publish_id)
+    if not record:
+        raise HTTPException(404, "发布记录不存在")
+    return _publish_to_dict(record)
+
+
+@router.get("/bili/partitions")
+async def list_bili_partitions(force: bool = False):
+    """投稿分区树（进程内缓存 6 小时，force=true 强制刷新）。
+
+    分区接口不认匿名会话：未配置 Cookie 直接 401，配置了就带凭证请求。
+    """
+    try:
+        sessdata, bili_jct = bili_credentials()
+    except PublishError as exc:
+        raise HTTPException(401, str(exc))
+    sess = client.make_session(sessdata, bili_jct)
+    try:
+        partitions = await asyncio.to_thread(client.fetch_partitions, sess, use_cache=not force)
+    except client.BiliAPIError as exc:
+        raise _bili_http_error(exc)
+    return {"partitions": partitions}
+
+
+@router.get("/bili/seasons")
+async def list_bili_seasons():
+    """合集列表（弹窗「合集」下拉）：未配置 Cookie 直接 401，配置了就带凭证请求。"""
+    try:
+        sessdata, bili_jct = bili_credentials()
+    except PublishError as exc:
+        raise HTTPException(401, str(exc))
+    sess = client.make_session(sessdata, bili_jct)
+    try:
+        seasons = await asyncio.to_thread(client.list_seasons, sess)
+    except client.BiliAPIError as exc:
+        raise _bili_http_error(exc)
+    return seasons
+
+
+@router.post("/bili/check")
+async def check_bili_login():
+    """Cookie 自检：未配置 → 401，失效（-101）→ 401，csrf（-111）→ 400。"""
+    try:
+        sessdata, bili_jct = bili_credentials()
+    except PublishError as exc:
+        raise HTTPException(401, str(exc))
+    sess = client.make_session(sessdata, bili_jct)
+    try:
+        await asyncio.to_thread(client.check_login, sess)
+    except client.BiliAPIError as exc:
+        raise _bili_http_error(exc)
+    return {"ok": True, "message": "Cookie 有效"}

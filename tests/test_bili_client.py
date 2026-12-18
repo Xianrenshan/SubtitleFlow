@@ -1,0 +1,156 @@
+"""`client.py` 的纯函数：投稿 body 字段与 B站 错误分流（docs/bilibili-upload-plan.md 9 节）。
+
+全部离线：不建连接、不打 B站 接口、不读 config.json（client 不依赖配置）。
+"""
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from backend.publishing import client
+
+SOURCE = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+
+
+def payload(**overrides):
+    kwargs = dict(
+        title="耐克回不去了",
+        filename="Some Video [dQw4w9WgXcQ].mp4",
+        cid=268000001,
+        desc="这里是简介",
+        tid=21,
+        tag="耐克,姆巴佩",
+        cover="https://i0.hdslb.com/bfs/archive/cover.jpg",
+        source=SOURCE,
+    )
+    kwargs.update(overrides)
+    return client.build_archive_payload(**kwargs)
+
+
+def test_build_archive_payload_carries_every_required_field():
+    body = payload()
+
+    # 视频项：filename / title / cid 来自预上传，desc 留空
+    assert body["videos"] == [{
+        "filename": "Some Video [dQw4w9WgXcQ].mp4",
+        "title": "耐克回不去了",
+        "desc": "",
+        "cid": 268000001,
+    }]
+    assert body["title"] == "耐克回不去了"
+    assert body["desc"] == "这里是简介"
+    assert body["tid"] == 21
+    assert body["tag"] == "耐克,姆巴佩"
+    assert body["cover"] == "https://i0.hdslb.com/bfs/archive/cover.jpg"
+    assert body["cover43"] == ""
+    assert body["desc_format_id"] == 9999
+    assert body["recreate"] == -1
+    assert body["dynamic"] == ""
+    assert body["interactive"] == 0
+    assert body["act_reserve_create"] == 0
+    assert body["no_disturbance"] == 0
+    assert body["no_reprint"] == 0
+    assert body["dolby"] == 0
+    assert body["lossless_music"] == 0
+    assert body["up_selection_reply"] is False
+    assert body["up_close_reply"] is False
+    assert body["up_close_danmu"] is False
+    assert body["web_os"] == 3
+
+
+def test_build_archive_payload_is_reprint_with_source():
+    """转载（copyright=2）必须带 source；缺了直接报错，不能交给 B站 去拒。"""
+    body = payload()
+    assert body["copyright"] == 2
+    assert body["source"] == SOURCE
+
+    for bad_source in ("", "   ", None):
+        with pytest.raises(ValueError):
+            payload(source=bad_source)
+
+
+def test_build_archive_payload_disables_cc_subtitle():
+    """subtitle.open=1 = 不启用 CC 字幕（本项目字幕已烧录进画面）。"""
+    assert payload()["subtitle"] == {"open": 1, "lan": ""}
+
+
+def test_build_archive_payload_rejects_incomplete_input():
+    with pytest.raises(ValueError):
+        payload(title="  ")
+    with pytest.raises(ValueError):
+        payload(filename="")
+    with pytest.raises(ValueError):
+        payload(cid="not-a-number")
+
+
+def test_classify_bili_error_three_way_split():
+    assert client.classify_bili_error(-101, "账号未登录") == client.KIND_COOKIE_EXPIRED
+    assert client.classify_bili_error(-111, "csrf 校验失败") == client.KIND_CSRF_INVALID
+    # 其余一律 other：原样透出，不改写
+    for code in (0, -400, 10001, -404, "21070", None):
+        assert client.classify_bili_error(code, "whatever") == client.KIND_OTHER
+
+
+def test_bili_api_error_keeps_original_code_and_message():
+    expired = client.BiliAPIError(-101, "账号未登录")
+    assert expired.code == -101
+    assert expired.message == "账号未登录"
+    assert expired.kind == client.KIND_COOKIE_EXPIRED
+    assert expired.user_message() == "Cookie 已失效，请重新获取 SESSDATA"
+
+    csrf = client.BiliAPIError(-111, "csrf 校验失败")
+    assert csrf.kind == client.KIND_CSRF_INVALID
+    assert csrf.user_message() == "csrf 校验失败，请重新获取 bili_jct"
+
+    other = client.BiliAPIError(21070, "稿件标题太短")
+    assert other.kind == client.KIND_OTHER
+    # 不吞：code 与 message 都要出现在文案里
+    assert "21070" in other.user_message()
+    assert "稿件标题太短" in other.user_message()
+
+
+def test_youtube_source_url_from_filename():
+    assert client.youtube_source_url("Some Video [dQw4w9WgXcQ].mp4") == SOURCE
+    # 缺 11 位 ID 时返回空串，由调用方报错，不生成半截链接
+    assert client.youtube_source_url("no-id-here.mp4") == ""
+    assert client.youtube_source_url("") == ""
+
+
+# ==================== P2：定时 ====================
+
+def test_build_archive_payload_timing_is_second_timestamp():
+    """定时按秒级时间戳进 body：2026-12-19 19:00 +08:00 → 1797678000。"""
+    timing = datetime(2026, 12, 19, 19, 0, 0, tzinfo=timezone(timedelta(hours=8)))
+    assert payload(timing=timing)["timing"] == 1797678000
+
+
+def test_naive_timing_is_local_not_utc():
+    """naive datetime 按服务器本地时区（北京时间）解释，当 UTC 会整体偏 8 小时。"""
+    naive = datetime(2026, 12, 19, 19, 0, 0)
+    assert client.timing_to_epoch_seconds(naive) == int(naive.timestamp())
+
+
+def test_build_archive_payload_immediate_publish_uses_zero_timing():
+    """不传 timing = 立即发布，body 里是 0（B站 web 端同款默认值）。"""
+    assert payload()["timing"] == 0
+
+
+# ==================== P2：合集 ====================
+
+def test_build_archive_payload_carries_season_id():
+    assert payload(season_id=2468)["season_id"] == 2468
+    # 不进合集时不带该字段，保持 P1 的 body 形态
+    assert "season_id" not in payload()
+    assert "season_id" not in payload(season_id=0)
+
+
+def test_normalize_seasons_maps_creative_center_shape():
+    raw = {"seasons": [
+        {"id": 2468, "title": "体育商业", "ep_count": 12},
+        {"season_id": 1357, "title": "F1", "episodes": [{}, {}]},
+        {"title": "没有 id 的脏数据"},
+    ]}
+    assert client.normalize_seasons(raw) == [
+        {"season_id": 2468, "title": "体育商业", "video_count": 12},
+        {"season_id": 1357, "title": "F1", "video_count": 2},
+    ]
+    assert client.normalize_seasons(None) == []

@@ -1,0 +1,137 @@
+<el-dialog v-model="publishDialogVisible" title="📤 发布到 B站" width="720px">
+  <div v-if="publishLoading" style="padding: 24px; text-align: center; color: var(--text-secondary);">读取文案中...</div>
+  <template v-else>
+    <!-- 校验错误：逐条标红，不静默丢弃 -->
+    <div v-if="publishErrors.length > 0" style="background: rgba(255,77,79,0.08); border: 1px solid var(--danger); border-radius: var(--radius-md); padding: 10px 14px; margin-bottom: 14px;">
+      <div style="font-size: 13px; font-weight: 600; color: var(--danger); margin-bottom: 6px;">
+        ⚠ 文案文件有 {{ publishErrors.length }} 处不合规，请让 Agent 修改 _publish.json
+      </div>
+      <div v-for="(err, idx) in publishErrors" :key="idx" style="font-size: 12px; color: var(--danger); line-height: 1.7;">· {{ err }}</div>
+    </div>
+    <div v-else-if="!publishHasDraft" style="background: var(--bg-secondary); border: 1px dashed var(--border); border-radius: var(--radius-md); padding: 12px 14px; margin-bottom: 14px; font-size: 13px; color: var(--text-secondary);">
+      未生成文案，请让 Agent 补 <code>_publish.json</code>
+    </div>
+
+    <!-- 投稿进度：提交后同一弹窗切换 -->
+    <div v-if="publishProgress" style="background: var(--bg-secondary); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 10px 14px; margin-bottom: 14px;">
+      <div style="font-size: 13px; font-weight: 600; margin-bottom: 6px;">投稿进度</div>
+      <el-progress v-if="publishProgress.status === 'uploading'" :percentage="publishProgress.progress || 0" />
+      <div v-else-if="publishProgress.status === 'submitting'" style="font-size: 13px; color: var(--text-secondary);">{{ publishProgressText }}</div>
+      <div v-else-if="publishProgress.status === 'submitted' || publishProgress.status === 'published'" style="font-size: 13px; color: var(--success);">
+        {{ publishProgressText }}<span v-if="publishProgress.bvid"> ·
+          <a :href="'https://www.bilibili.com/video/' + publishProgress.bvid" rel="noopener" style="color: var(--accent-cyan);">BV {{ publishProgress.bvid }}</a>
+        </span>
+      </div>
+      <div v-else-if="publishProgress.status === 'failed'" style="font-size: 13px; color: var(--danger);">{{ publishProgressText }}</div>
+    </div>
+
+    <!-- 广告提示条 -->
+    <div v-if="publishAds.length > 0" style="background: rgba(230,162,60,0.10); border: 1px solid #e6a23c; border-radius: var(--radius-md); padding: 10px 14px; margin-bottom: 14px;">
+      <div style="font-size: 13px; font-weight: 600; color: #e6a23c; margin-bottom: 6px;">
+        ⚠ 检测到 {{ publishAds.length }} 段广告，建议先去历史页「✂️ 裁剪」去掉
+      </div>
+      <div v-for="(ad, idx) in publishAds" :key="idx" style="font-size: 12px; color: var(--text-secondary); line-height: 1.8;">
+        {{ idx + 1 }}. {{ ad.start }} → {{ ad.end }}
+        <el-tag size="small" :type="ad.action === 'keep' ? 'success' : 'warning'" style="margin: 0 6px;">
+          {{ ad.action === 'keep' ? '保留' : (ad.action || '待定') }}
+        </el-tag>
+        {{ ad.type || '' }}<span v-if="ad.note"> · {{ ad.note }}</span>
+      </div>
+    </div>
+
+    <template v-if="publishHasDraft">
+      <!-- 视频源 -->
+      <div style="margin-bottom: 14px;">
+        <div style="font-size: 13px; font-weight: 600; margin-bottom: 6px;">视频源</div>
+        <el-radio-group v-model="publishVideoSource">
+          <el-radio label="original">原版{{ publishVideoInfo.exists ? '' : '（文件缺失）' }}</el-radio>
+          <el-radio label="crop" :disabled="publishCrops.length === 0">裁剪版（{{ publishCrops.length }}）</el-radio>
+        </el-radio-group>
+        <div v-if="publishVideoSource === 'original' && !publishVideoInfo.exists" style="font-size: 12px; color: var(--danger); margin-top: 6px;">
+          原版视频文件不存在，不能投稿。请先重新压制，或改用已有的裁剪版。
+        </div>
+        <el-select v-if="publishVideoSource === 'crop'" v-model="publishCropId" placeholder="选择裁剪版本" size="small" style="width: 100%; margin-top: 8px;">
+          <el-option v-for="c in publishCrops" :key="c.crop_id" :label="c.label" :value="c.crop_id" />
+        </el-select>
+      </div>
+
+      <!-- 标题 -->
+      <div style="margin-bottom: 14px;">
+        <div style="font-size: 13px; font-weight: 600; margin-bottom: 6px;">标题（选一个再改）</div>
+        <el-radio-group v-model="publishTitle" style="display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px;">
+          <el-radio v-for="(t, idx) in publishTitles" :key="idx" :label="t">{{ t }}</el-radio>
+        </el-radio-group>
+        <el-input v-model="publishTitle" maxlength="80" show-word-limit placeholder="标题" />
+      </div>
+
+      <!-- 简介 -->
+      <div style="margin-bottom: 14px;">
+        <div style="font-size: 13px; font-weight: 600; margin-bottom: 6px;">简介</div>
+        <el-input v-model="publishSummary" type="textarea" :rows="7" maxlength="2000" show-word-limit placeholder="简介" />
+      </div>
+
+      <!-- 标签 -->
+      <div style="margin-bottom: 14px;" v-if="publishTags.length > 0">
+        <div style="font-size: 13px; font-weight: 600; margin-bottom: 6px;">建议标签</div>
+        <el-tag v-for="(tag, idx) in publishTags" :key="idx" size="small" style="margin: 0 6px 6px 0;">{{ tag }}</el-tag>
+      </div>
+
+      <!-- 分区 -->
+      <div style="margin-bottom: 14px;">
+        <div style="font-size: 13px; font-weight: 600; margin-bottom: 6px;">分区</div>
+        <el-select v-model="publishTid" filterable placeholder="选择投稿分区" style="width: 100%;">
+          <el-option-group v-for="part in biliPartitions" :key="part.tid" :label="part.name">
+            <el-option v-for="sub in (part.sub && part.sub.length ? part.sub : [part])" :key="sub.tid" :label="sub.name" :value="sub.tid" />
+          </el-option-group>
+        </el-select>
+        <div v-if="biliPartitions.length === 0" style="font-size: 12px; color: var(--text-secondary); margin-top: 4px;">
+          分区列表未加载，将在配置页的默认 tid 下投稿
+        </div>
+      </div>
+
+      <!-- 合集 -->
+      <div style="margin-bottom: 14px;">
+        <div style="font-size: 13px; font-weight: 600; margin-bottom: 6px;">合集（可留空 = 不进合集）</div>
+        <el-select v-model="publishSeasonId" clearable placeholder="不进合集" style="width: 100%;">
+          <el-option v-for="s in biliSeasons" :key="s.season_id"
+                     :label="s.title + '（' + (s.video_count || 0) + ' 个视频）'" :value="s.season_id" />
+        </el-select>
+        <div v-if="biliSeasons.length === 0" style="font-size: 12px; color: var(--text-secondary); margin-top: 4px;">
+          合集列表未加载，将不加入合集
+        </div>
+      </div>
+
+      <!-- 定时发布 -->
+      <div style="margin-bottom: 14px;">
+        <div style="font-size: 13px; font-weight: 600; margin-bottom: 6px;">定时发布（北京时间，2 小时后 ~ 15 天内）</div>
+        <el-date-picker v-model="publishTiming" type="datetime" value-format="YYYY-MM-DD HH:mm:ss"
+                        :clearable="false" placeholder="选择发布时间" style="width: 100%;" />
+        <div v-if="publishTimingError" style="font-size: 12px; color: var(--danger); margin-top: 4px;">
+          {{ publishTimingError }}
+        </div>
+      </div>
+
+      <!-- 封面 -->
+      <div style="margin-bottom: 14px;">
+        <div style="font-size: 13px; font-weight: 600; margin-bottom: 6px;">封面</div>
+        <div v-if="publishCover" style="font-size: 12px; color: var(--text-secondary);">已就绪：{{ publishCoverName }}（建议 16:9，≥1146×717）</div>
+        <div v-else style="font-size: 12px; color: var(--danger);">缺封面，请先在历史页「🖼 封面」补</div>
+      </div>
+
+      <!-- 已有发布记录 -->
+      <div v-if="publishRecords.length > 0" style="margin-bottom: 6px;">
+        <div style="font-size: 13px; font-weight: 600; margin-bottom: 6px;">发布记录</div>
+        <div v-for="rec in publishRecords" :key="rec.publish_id" style="font-size: 12px; color: var(--text-secondary); line-height: 1.8;">
+          {{ rec.status }}<span v-if="rec.bvid"> · BV {{ rec.bvid }}</span><span v-if="rec.error_message"> · {{ rec.error_message }}</span>
+        </div>
+      </div>
+    </template>
+  </template>
+
+  <template #footer>
+    <span class="dialog-footer">
+      <el-button @click="publishDialogVisible = false">取消</el-button>
+      <el-button type="primary" :loading="publishSubmitting" :disabled="!publishCanSubmit" @click="submitPublish">投稿</el-button>
+    </span>
+  </template>
+</el-dialog>
