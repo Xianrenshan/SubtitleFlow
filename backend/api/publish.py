@@ -55,6 +55,7 @@ class PublishSubmitRequest(BaseModel):
     timing: datetime | None = None   # 定时发布；naive 按服务器本地时区（北京时间）解释
     season_id: int | None = None     # 合集；0 / 空 = 不进合集
     copyright: int | None = None     # 版权声明：1=自制 / 2=转载；空 = 用配置默认值
+    auto_archive: bool = False       # 投稿提交成功后自动归档（失败不推翻投稿）
     force: bool = False
 
 
@@ -300,7 +301,8 @@ async def submit_publish(req: PublishSubmitRequest):
         ))
         await session.commit()
 
-    asyncio.create_task(run_publish(publish_id, source_url, copyright_value))
+    asyncio.create_task(run_publish(publish_id, source_url, copyright_value,
+                                    auto_archive=req.auto_archive))
     return {"publish_id": publish_id, "status": "uploading"}
 
 

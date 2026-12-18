@@ -32,6 +32,9 @@ const STORAGE_LAST_COPYRIGHT = 'subtitleflow.bili.last_copyright';
 // 发布时机记忆：只存最后一次成功提交的时机模式（'now' / 'timing'）
 const STORAGE_LAST_TIMING_MODE = 'subtitleflow.bili.last_timing_mode';
 
+// 自动归档记忆：只存最后一次成功提交的勾选状态（'1' / '0'）
+const STORAGE_LAST_AUTO_ARCHIVE = 'subtitleflow.bili.auto_archive';
+
 // el-date-picker 的 value-format 产出本地时间字符串，这里也按本地时间解析（不当 UTC）
 const parseTiming = (value) => new Date(String(value || '').replace(/-/g, '/'));
 
@@ -100,6 +103,15 @@ const pickDefaultTimingMode = () => {
     return 'now';
 };
 
+// 自动归档默认值：上次成功提交过勾选就继续勾着，否则默认不勾
+const pickDefaultAutoArchive = () => {
+    try {
+        return localStorage.getItem(STORAGE_LAST_AUTO_ARCHIVE) === '1';
+    } catch (e) {
+        return false;
+    }
+};
+
 export function usePublish() {
     const publishDialogVisible = ref(false);
     const currentPublishTaskId = ref('');
@@ -136,6 +148,8 @@ export function usePublish() {
     const publishCopyright = ref(2);         // 版权声明：1=自制 / 2=转载（默认取配置 bili.copyright）
     const publishTimingMode = ref('now');    // 'now' = 立即发布 / 'timing' = 定时发布
     const publishTiming = ref('');           // 'YYYY-MM-DD HH:mm:ss'（本地时间）
+    const publishAutoArchive = ref(false);   // 提交后自动归档（记忆上次成功提交的选择）
+    const publishArchived = ref(false);      // 任务已归档：弹窗整体置灰，先恢复再投稿
     const timingNow = ref(Date.now());       // 定时窗口校验的时间基准，打开弹窗后定时刷新
 
     const publishHasDraft = computed(() => !!publishDraft.value);
@@ -210,6 +224,7 @@ export function usePublish() {
 
     const publishCanSubmit = computed(() =>
         publishHasDraft.value
+        && !publishArchived.value
         && !!publishTitle.value.trim()
         && publishVideoReady.value
         && !publishTimingError.value
@@ -235,6 +250,8 @@ export function usePublish() {
     // 本次提交的版权与时机模式：投稿成功（submitted/published）后写入，防止轮询期间状态被重开弹窗重置
     let pendingCopyrightToRemember = 0;
     let pendingTimingModeToRemember = '';
+    // 本次提交的自动归档勾选：同样只在投稿成功后才落盘
+    let pendingAutoArchiveToRemember = null;
 
     const clearPublishPolling = () => {
         if (publishPollTimer) {
@@ -310,6 +327,15 @@ export function usePublish() {
         }
     };
 
+    // 记住上次成功提交的自动归档勾选
+    const rememberAutoArchive = (enabled) => {
+        try {
+            localStorage.setItem(STORAGE_LAST_AUTO_ARCHIVE, enabled ? '1' : '0');
+        } catch (e) {
+            // 写不进去不影响投稿
+        }
+    };
+
     const resetPublishState = () => {
         clearPublishPolling();
         clearTimingClock();
@@ -332,6 +358,8 @@ export function usePublish() {
         publishManualTid.value = '';
         publishSeasonId.value = null;
         publishCopyright.value = 2;
+        publishArchived.value = false;
+        publishAutoArchive.value = pickDefaultAutoArchive();
         // 时机沿用上次成功提交的模式；watch 默认非 immediate，初始赋值不触发，
         // 所以读到 'timing' 时这里直接把定时时间也补上，避免时间框是空的。
         publishTimingMode.value = pickDefaultTimingMode();
@@ -350,6 +378,7 @@ export function usePublish() {
 
             const draft = data.has_draft ? (data.draft || {}) : null;
             publishDraft.value = draft;
+            publishArchived.value = !!data.archived;
             publishErrors.value = data.errors || [];
             publishVideoInfo.value = data.video || { original: '', exists: false };
             publishCover.value = data.cover || '';
@@ -448,6 +477,7 @@ export function usePublish() {
         pendingTimingToRemember = '';
         pendingCopyrightToRemember = 0;
         pendingTimingModeToRemember = '';
+        pendingAutoArchiveToRemember = null;
         try {
             const res = await fetch('/api/publish/submit', {
                 method: 'POST',
@@ -464,6 +494,7 @@ export function usePublish() {
                     timing: publishTimingMode.value === 'timing' ? (publishTiming.value || null) : null,
                     season_id: publishSeasonId.value || null,
                     copyright: publishCopyright.value,
+                    auto_archive: !!publishAutoArchive.value,
                     force: !!force
                 })
             });
@@ -491,6 +522,7 @@ export function usePublish() {
             pendingTimingToRemember = publishTimingMode.value === 'timing' ? (publishTiming.value || '') : '';
             pendingCopyrightToRemember = publishCopyright.value;
             pendingTimingModeToRemember = publishTimingMode.value;
+            pendingAutoArchiveToRemember = publishAutoArchive.value;
             publishProgress.value = {
                 publish_id: data.publish_id,
                 status: data.status || 'uploading',
@@ -550,6 +582,7 @@ export function usePublish() {
                         pendingTimingToRemember = '';
                         pendingCopyrightToRemember = 0;
                         pendingTimingModeToRemember = '';
+                        pendingAutoArchiveToRemember = null;
                         window.ElementPlus.ElMessage.error('投稿失败: ' + (data.error_message || '未知原因'));
                     } else {
                         // 定时发布真正成功提交后才记忆时间；立即发布 pendingTimingToRemember 为空，不写。
@@ -561,9 +594,13 @@ export function usePublish() {
                         if (pendingTimingModeToRemember === 'now' || pendingTimingModeToRemember === 'timing') {
                             rememberTimingMode(pendingTimingModeToRemember);
                         }
+                        if (pendingAutoArchiveToRemember !== null) {
+                            rememberAutoArchive(pendingAutoArchiveToRemember);
+                        }
                         pendingTimingToRemember = '';
                         pendingCopyrightToRemember = 0;
                         pendingTimingModeToRemember = '';
+                        pendingAutoArchiveToRemember = null;
                         if (data.bvid) {
                             window.ElementPlus.ElMessage.success('投稿成功: BV ' + data.bvid);
                         }
@@ -609,6 +646,8 @@ export function usePublish() {
         publishCopyright,
         publishTimingMode,
         publishTiming,
+        publishAutoArchive,
+        publishArchived,
         publishProgress,
         publishHasDraft,
         publishCoverName,

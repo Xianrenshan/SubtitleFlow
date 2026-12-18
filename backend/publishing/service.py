@@ -11,9 +11,10 @@ from pathlib import Path
 from sqlalchemy import select, update
 
 from backend.config import config_manager
-from backend.database import AsyncSessionLocal
+from backend.database import AsyncSessionLocal, get_task
 from backend.models import PublishRecord
 from backend.publishing import client
+from backend.utils import archive_service
 
 DEFAULT_CHUNK_MB = 8
 
@@ -63,12 +64,32 @@ async def update_publish(publish_id: str, **fields) -> None:
         await session.commit()
 
 
-async def run_publish(publish_id: str, source_url: str, copyright: int | None = None) -> None:
+async def auto_archive_after_publish(publish_id: str, task_id: str) -> None:
+    """投稿提交成功后自动归档：失败只写日志与 error_message，绝不推翻 submitted。
+
+    调用点必须在封面/视频上传与投稿全部完成之后——归档会把 `output/<task_id>`
+    整个搬走，提前调用会让后续读取产物失败。
+    """
+    try:
+        task = await get_task(task_id)
+        if task is None or task.archived_at is not None:
+            return
+        await archive_service.archive_task(task_id)
+    except Exception as exc:  # 归档失败不推翻投稿：status 保持 submitted
+        print(f"[publish] ⚠️ 自动归档失败 {publish_id[:8]}: {exc}")
+        await update_publish(publish_id, error_message=f"投稿成功，但自动归档失败: {exc}")
+    else:
+        print(f"[publish] 已自动归档 task_id={task_id}")
+
+
+async def run_publish(publish_id: str, source_url: str, copyright: int | None = None,
+                      auto_archive: bool = False) -> None:
     """后台任务：封面 → 预上传 → 分片上传 → 投稿，全程回写进度。
 
     `source_url` 在提交时由任务原始文件名推导（转载必须带来源）；
     `copyright` 是本次投稿选择的版权声明（1=自制 / 2=转载），None 时退回配置默认值。
-    这里不再读 TaskDB，避免与任务状态机产生任何耦合。
+    `auto_archive` 为真时投稿提交成功后自动归档（归档失败不推翻投稿）。
+    除自动归档需要查一次 `archived_at` 外不读 TaskDB，避免与任务状态机产生耦合。
     """
     record = await load_publish(publish_id)
     if record is None:
@@ -156,6 +177,10 @@ async def run_publish(publish_id: str, source_url: str, copyright: int | None = 
                 print(f"[publish] 合集 season_id={season_id} 追加结果: 失败 {message} ({publish_id[:8]})")
                 await update_publish(publish_id,
                                      error_message=f"投稿成功，但加入合集失败: {message}")
+
+        # 自动归档放在最后：此时封面、视频、投稿与合集补录都已完成，产物不再被读取。
+        if auto_archive:
+            await auto_archive_after_publish(publish_id, record.task_id)
     except client.BiliAPIError as exc:
         print(f"[publish] ❌ B站错误 {publish_id[:8]}: code={exc.code} message={exc.message}")
         await update_publish(publish_id, status="failed", error_message=exc.user_message())

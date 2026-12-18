@@ -203,3 +203,28 @@ def test_publish_record_exposes_timing_season_and_video_path(make_client, seeded
     assert record["timing"] == timing.isoformat()
     assert record["season_id"] == 2468
     assert record["video_path"] == "/fake/demo.mp4"
+
+
+# ==================== A2：自动归档字段贯通 ====================
+
+def test_submit_passes_auto_archive_to_run_publish(make_client, seeded_task, monkeypatch):
+    """POST /publish/submit 的 auto_archive 必须原样传给后台 run_publish。"""
+    seen = []
+
+    async def noop():
+        return None
+
+    def fake_run(*args, **kwargs):
+        seen.append(kwargs)
+        return noop()
+
+    monkeypatch.setattr(publish_api, "run_publish", fake_run)
+    client = make_client({"sessdata": "fake-sessdata", "bili_jct": "fake-jct"})
+
+    res = client.post("/api/publish/submit",
+                      json={**_submit_body(seeded_task), "auto_archive": True})
+
+    assert res.status_code == 200, res.text
+    assert seen, "submit 必须起后台 run_publish"
+    assert seen[0]["auto_archive"] is True
+

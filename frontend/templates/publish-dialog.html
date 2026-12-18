@@ -1,6 +1,11 @@
 <el-dialog v-model="publishDialogVisible" title="📤 发布到 B站" width="720px">
   <div v-if="publishLoading" style="padding: 24px; text-align: center; color: var(--text-secondary);">读取文案中...</div>
   <template v-else>
+    <!-- 已归档：整体置灰，先恢复才能投稿（后端投稿接口也会 409） -->
+    <div v-if="publishArchived" style="background: rgba(230,162,60,0.12); border: 1px solid #e6a23c; border-radius: var(--radius-md); padding: 10px 14px; margin-bottom: 14px; font-size: 13px; color: #e6a23c;">
+      📦 任务已归档，请先恢复
+    </div>
+    <div :style="publishArchived ? 'opacity: 0.55; pointer-events: none;' : ''">
     <!-- 校验错误：逐条标红，不静默丢弃 -->
     <div v-if="publishErrors.length > 0" style="background: rgba(255,77,79,0.08); border: 1px solid var(--danger); border-radius: var(--radius-md); padding: 10px 14px; margin-bottom: 14px;">
       <div style="font-size: 13px; font-weight: 600; color: var(--danger); margin-bottom: 6px;">
@@ -149,6 +154,14 @@
         </template>
       </div>
 
+      <!-- 自动归档：投稿提交成功后把产物目录移到 output_archive -->
+      <div style="margin-bottom: 14px;">
+        <el-checkbox v-model="publishAutoArchive">提交后自动归档</el-checkbox>
+        <div style="font-size: 12px; color: var(--text-secondary); margin-top: 4px;">
+          投稿提交成功后把 output/&lt;task_id&gt; 移到 output_archive（不等审核；归档失败不影响投稿结果）
+        </div>
+      </div>
+
       <!-- 封面 -->
       <div style="margin-bottom: 14px;">
         <div style="font-size: 13px; font-weight: 600; margin-bottom: 6px;">封面</div>
@@ -164,12 +177,13 @@
         </div>
       </div>
     </template>
+    </div>
   </template>
 
   <template #footer>
     <span class="dialog-footer">
       <el-button @click="publishDialogVisible = false">取消</el-button>
-      <el-button type="primary" :loading="publishSubmitting" :disabled="!publishCanSubmit" @click="submitPublish">投稿</el-button>
+      <el-button type="primary" :loading="publishSubmitting" :disabled="!publishCanSubmit || publishArchived" @click="submitPublish">投稿</el-button>
     </span>
   </template>
 </el-dialog>

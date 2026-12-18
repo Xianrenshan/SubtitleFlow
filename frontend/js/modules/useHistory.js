@@ -6,6 +6,8 @@ const { ref, reactive, computed } = window.Vue;
 export function useHistory() {
     const historyTasks = ref([]);
     const historyFilter = reactive({ status: '', search: '' });
+    // 归档 tab：false=活跃（默认，不含已归档）/ true=已归档；切换时带 archived=1/0 重新拉列表
+    const currentArchived = ref(false);
     // 勾选派活：选中任务 id 集合；活跃态（uploading/pending/processing）不可勾（契约「阶段派活」）
     const selectedIds = ref([]);
     let debounceTimer = null;
@@ -48,6 +50,7 @@ export function useHistory() {
             const params = new URLSearchParams();
             if (historyFilter.status) params.append('status', historyFilter.status);
             if (historyFilter.search) params.append('search', historyFilter.search);
+            params.append('archived', currentArchived.value ? '1' : '0');
             params.append('page', '1');
             params.append('page_size', '1000');
             const res = await fetch('/api/tasks?' + params.toString());
@@ -65,6 +68,37 @@ export function useHistory() {
             }
         } catch (e) {
             window.ElementPlus.ElMessage.error('获取历史失败: ' + e.message);
+        }
+    };
+
+    // 切换「活跃 / 已归档」：状态筛选与勾选一并重置，避免旧条件把新 tab 过滤成空
+    const switchArchived = () => {
+        historyFilter.status = '';
+        clearSelection();
+        fetchHistory();
+    };
+
+    const archiveTask = async (taskId) => {
+        try {
+            const res = await fetch('/api/tasks/' + taskId + '/archive', { method: 'POST' });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(data.detail || '归档失败');
+            fetchHistory();
+            window.ElementPlus.ElMessage.success('已归档，产物已移到 output_archive');
+        } catch (e) {
+            window.ElementPlus.ElMessage.error('归档失败: ' + e.message);
+        }
+    };
+
+    const unarchiveTask = async (taskId) => {
+        try {
+            const res = await fetch('/api/tasks/' + taskId + '/unarchive', { method: 'POST' });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(data.detail || '恢复失败');
+            fetchHistory();
+            window.ElementPlus.ElMessage.success('已恢复，产物目录: ' + (data.artifact_dir || taskId));
+        } catch (e) {
+            window.ElementPlus.ElMessage.error('恢复失败: ' + e.message);
         }
     };
 
@@ -143,6 +177,7 @@ export function useHistory() {
     return {
         historyTasks,
         historyFilter,
+        currentArchived,
         selectedIds,
         isActiveStatus,
         toggleSelect,
@@ -152,6 +187,9 @@ export function useHistory() {
         onSearchInput,
         filteredHistoryTasks,
         fetchHistory,
+        switchArchived,
+        archiveTask,
+        unarchiveTask,
         deleteTask,
         cleanupCompleted,
         downloadHistoryFile,
