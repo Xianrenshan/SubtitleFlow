@@ -36,7 +36,8 @@
   },
   "ffmpeg": {
     "executable": "D:/tools/ffmpeg/bin/ffmpeg.exe",
-    "ffprobe": "D:/tools/ffmpeg/bin/ffprobe.exe"
+    "ffprobe": "D:/tools/ffmpeg/bin/ffprobe.exe",
+    "preset": "veryfast"
   },
   "logo_path": "",
   "font": {

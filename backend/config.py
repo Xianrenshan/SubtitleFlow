@@ -50,6 +50,24 @@ class ConfigManager:
 # 全局实例
 config_manager = ConfigManager()
 
+# libx264 合法 preset 白名单。ffmpeg 收到未知 preset 会直接退出，所以要在配置层就收口，
+# 而不是等压制阶段才发现。写入方（/api/config 的 Pydantic 模型）与读取方（step4）共用这一份。
+X264_PRESETS = (
+    "ultrafast", "superfast", "veryfast", "faster", "fast",
+    "medium", "slow", "slower", "veryslow",
+)
+DEFAULT_X264_PRESET = "veryfast"
+
+
+def normalize_x264_preset(value) -> str:
+    """把配置里的 preset 收口到合法值；非法值回落默认值并大声告警，绝不静默。"""
+    if isinstance(value, str) and value.strip().lower() in X264_PRESETS:
+        return value.strip().lower()
+    if value is not None:
+        print(f"⚠️ ffmpeg.preset={value!r} 不是合法 x264 preset（可选 {', '.join(X264_PRESETS)}），"
+              f"已回落 {DEFAULT_X264_PRESET}")
+    return DEFAULT_X264_PRESET
+
 # 后端特有配置（不从 config.json 读取）
 class BackendConfig:
     UPLOAD_DIR = Path(os.getenv("UPLOAD_DIR", PROJECT_ROOT / "uploads"))

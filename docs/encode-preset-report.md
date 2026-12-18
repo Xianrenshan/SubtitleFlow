@@ -80,3 +80,25 @@
 - SSIM 为 `All`（Y/U/V 全通道）整段平均值，只能说明"与 medium 的编码差异有多小"，不能直接等价于人眼观感；
   ASS 排版观感、字体渲染本次未评估。
 - 未改动任何业务逻辑：只给 `burn_video_with_progress` 增加了 `preset` 参数（默认 `"medium"`），CRF、maxrate 公式、滤镜链一字未动。
+
+## 最终决定（配置化，默认 `veryfast`）
+
+上面的结论停在"按工况选档、默认仍用 medium"，本节的最终决定覆盖它：**`preset` 变成 `ffmpeg.preset` 配置项，默认 `veryfast`。**
+
+选 `veryfast` 的依据：
+
+- **速度**：对 `medium` 的加速比 1.54×（low 样本）/ 2.18×（high 样本），是这批测试里唯一的数量级收益。
+- **体积不涨**：low 样本 2,988,937 B vs 2,988,607 B（+0.01%），high 样本反而小 9.44%。
+  体积的主导项是 CRF 20 与 maxrate 天花板，preset 在这里基本只买算力。
+- **画质**：SSIM 0.9919（low）/ 0.9929（high），与 `faster` 的差距在 0.001 量级，
+  在"码率已经被 CRF 20 + maxrate 压住"的前提下不构成可见差异。
+
+决定性理由是**交付链路**：成品最终投 B站，**B站 会对投稿视频二次转码**，源片之间这点 SSIM 差异在二次编码里被抹平，
+多烧一倍 CPU 换不到平台端的任何画质优势。据此不再按工况分档，统一走 `veryfast`。
+
+落地方式：
+
+- `ffmpeg.preset` 只接受 x264 合法档位（ultrafast/superfast/veryfast/faster/fast/medium/slow/slower/veryslow），
+  非法值回落 `veryfast` 并打日志；配置改成 `medium`/`faster` 即刻生效，无需改代码。
+- CRF 20、`maxrate = 原码率 × 1.3` 的公式、滤镜链一律未动。
+

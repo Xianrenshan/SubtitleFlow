@@ -1,7 +1,7 @@
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, field_validator
 from typing import Any, Dict, List, Literal, Optional
-from backend.config import config_manager
+from backend.config import DEFAULT_X264_PRESET, config_manager, normalize_x264_preset
 
 router = APIRouter()
 
@@ -43,6 +43,13 @@ class FontConfig(BaseModel):
 class FfmpegConfig(BaseModel):
     executable: str
     ffprobe: str
+    preset: str = DEFAULT_X264_PRESET   # libx264 编码档位，默认 veryfast
+
+    @field_validator("preset", mode="before")
+    @classmethod
+    def _check_preset(cls, v):
+        # 非法值不报错、回落 veryfast 并打日志：这是调参项，不该让整个配置保存失败
+        return normalize_x264_preset(v)
 
 class ApiFallbackItem(BaseModel):
     name: str = "备用API"

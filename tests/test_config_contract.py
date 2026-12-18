@@ -71,6 +71,16 @@ def test_pydantic_schema_and_template_agree_on_top_level_sections(template):
         f"模板缺失: {sorted(in_template - declared)}；Pydantic 多余: {sorted(declared - in_template)}")
 
 
+def test_ffmpeg_preset_is_validated_and_defaults_to_veryfast(template):
+    """preset 只接受 x264 合法档位：ffmpeg 收到未知 preset 会直接退出，必须在配置层收口。"""
+    from backend.api.config import FfmpegConfig
+
+    assert template["ffmpeg"]["preset"] == "veryfast"
+    assert FfmpegConfig(executable="ffmpeg", ffprobe="ffprobe").preset == "veryfast"
+    assert FfmpegConfig(executable="ffmpeg", ffprobe="ffprobe", preset="medium").preset == "medium"
+    assert FfmpegConfig(executable="ffmpeg", ffprobe="ffprobe", preset="ultra-fast").preset == "veryfast"
+
+
 def test_subtitle_reconstruction_knobs_are_honoured(tmp_path, fake_whisper_result, template):
     """行为级探针：改配置必须改变产出。段名或键名再被改错，这条就会红。"""
     # 30 个长词，总长远超各种阈值，保证触发切分

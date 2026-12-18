@@ -9,6 +9,7 @@ from typing import Tuple, List
 import pysubs2
 from pysubs2 import Alignment, Color
 from backend.cancellation import PipelineCancelled
+from backend.config import DEFAULT_X264_PRESET, normalize_x264_preset
 
 ASS_NEWLINE = r"\N"
 MAX_LINES = 2
@@ -382,6 +383,8 @@ def burn_subtitles(video_path, en_srt_path, zh_srt_path, output_dir=None, meta_p
     ffmpeg_cfg = config.get("ffmpeg", {}) if config else {}
     ffmpeg_path = ffmpeg_cfg.get("executable", "ffmpeg")
     ffprobe_path = ffmpeg_cfg.get("ffprobe", "ffprobe")
+    # 手改 config.json 会绕过 /api/config 的 Pydantic 校验，这里再收口一次
+    preset = normalize_x264_preset(ffmpeg_cfg.get("preset", DEFAULT_X264_PRESET))
     logo_path = config.get("logo_path", "") if config else ""
 
     # 🆕 解析视频的基础信息：现在提取真实宽度、高度以及原视频真实码率
@@ -431,7 +434,8 @@ def burn_subtitles(video_path, en_srt_path, zh_srt_path, output_dir=None, meta_p
         str(video_path), str(ass_path), logo_path, str(out_video),
         duration + intro_duration, ffmpeg_path, False, 30, progress_callback,
         intro_path=valid_intro_path, video_width=width, video_height=height,
-        maxrate_bps=maxrate_bps, bufsize_bps=bufsize_bps, cancel_check=cancel_check
+        maxrate_bps=maxrate_bps, bufsize_bps=bufsize_bps, cancel_check=cancel_check,
+        preset=preset
     )
 
     if ass_path.exists():
