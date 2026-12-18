@@ -106,23 +106,35 @@
       <!-- 合集 -->
       <div style="margin-bottom: 14px;">
         <div style="font-size: 13px; font-weight: 600; margin-bottom: 6px;">合集（可留空 = 不进合集）</div>
-        <el-select v-model="publishSeasonId" clearable placeholder="不进合集" style="width: 100%;">
-          <el-option v-for="s in biliSeasons" :key="s.season_id"
-                     :label="s.title + '（' + (s.video_count || 0) + ' 个视频）'" :value="s.season_id" />
-        </el-select>
+        <div style="display: flex; gap: 8px; align-items: center;">
+          <el-select v-model="publishSeasonId" clearable placeholder="不进合集" style="flex: 1;">
+            <el-option v-for="s in biliSeasons" :key="s.season_id"
+                       :label="s.title + '（' + (s.video_count || 0) + ' 个视频）'" :value="s.season_id" />
+          </el-select>
+          <el-button text size="small" :loading="biliSeasonsLoading" @click="fetchSeasons">↻ 刷新</el-button>
+        </div>
         <div v-if="biliSeasons.length === 0" style="font-size: 12px; color: var(--text-secondary); margin-top: 4px;">
           合集列表未加载，将不加入合集
         </div>
       </div>
 
-      <!-- 定时发布 -->
+      <!-- 发布时机：立即 / 定时（二选一） -->
       <div style="margin-bottom: 14px;">
-        <div style="font-size: 13px; font-weight: 600; margin-bottom: 6px;">定时发布（北京时间，2 小时后 ~ 15 天内）</div>
-        <el-date-picker v-model="publishTiming" type="datetime" value-format="YYYY-MM-DD HH:mm:ss"
-                        :clearable="false" placeholder="选择发布时间" style="width: 100%;" />
-        <div v-if="publishTimingError" style="font-size: 12px; color: var(--danger); margin-top: 4px;">
-          {{ publishTimingError }}
-        </div>
+        <div style="font-size: 13px; font-weight: 600; margin-bottom: 6px;">发布时机</div>
+        <el-radio-group v-model="publishTimingMode">
+          <el-radio label="now">立即发布</el-radio>
+          <el-radio label="timing">定时发布</el-radio>
+        </el-radio-group>
+        <template v-if="publishTimingMode === 'timing'">
+          <el-date-picker v-model="publishTiming" type="datetime" value-format="YYYY-MM-DD HH:mm:ss"
+                          :clearable="false" placeholder="选择发布时间" style="width: 100%; margin-top: 8px;" />
+          <div v-if="publishTimingError" style="font-size: 12px; color: var(--danger); margin-top: 4px;">
+            {{ publishTimingError }}
+          </div>
+          <div v-else style="font-size: 12px; color: var(--text-secondary); margin-top: 4px;">
+            北京时间，需晚于当前 2 小时且不超过 15 天
+          </div>
+        </template>
       </div>
 
       <!-- 封面 -->

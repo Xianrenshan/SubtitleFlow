@@ -71,8 +71,9 @@ export function usePublish() {
     const publishProgress = ref(null);       // {publish_id, status, progress, bvid, error_message}
 
     const biliSeasons = ref([]);             // [{season_id, title, video_count}]
-    const biliSeasonsLoaded = ref(false);
+    const biliSeasonsLoading = ref(false);   // 合集「刷新」按钮的 loading 态
     const publishSeasonId = ref(null);       // 选中的合集；null = 不进合集
+    const publishTimingMode = ref('now');    // 'now' = 立即发布 / 'timing' = 定时发布
     const publishTiming = ref('');           // 'YYYY-MM-DD HH:mm:ss'（本地时间）
     const timingNow = ref(Date.now());       // 定时窗口校验的时间基准，打开弹窗后定时刷新
 
@@ -88,8 +89,10 @@ export function usePublish() {
         return !!publishVideoInfo.value.exists;
     });
 
-    // 定时窗口校验：与后端同一套规则（+2h ~ +15 天，本地=北京时间）
+    // 定时窗口校验：与后端同一套规则（+2h ~ +15 天，本地=北京时间）。
+    // 只有「定时发布」才校验；「立即发布」永远无错，提交时 timing 传 null。
     const publishTimingError = computed(() => {
+        if (publishTimingMode.value === 'now') return '';
         if (!publishTiming.value) return '请选择定时发布时间';
         const ts = parseTiming(publishTiming.value).getTime();
         if (Number.isNaN(ts)) return '定时发布时间格式不正确';
@@ -186,6 +189,13 @@ export function usePublish() {
         if (!visible) clearTimingClock();
     });
 
+    // 切到「定时发布」且时间框为空时补默认次日 19:00，避免用户面对空选择器
+    watch(publishTimingMode, (mode) => {
+        if (mode === 'timing' && !publishTiming.value) {
+            publishTiming.value = defaultTimingString();
+        }
+    });
+
     // 记住上次「手动」选的分区（localStorage，不新增配置键）。
     // 只在用户改动下拉时写入，程序回填的默认值不算「上次选择」，否则改 bili.default_tid 会永久失效。
     const rememberTid = (tid) => {
@@ -227,6 +237,7 @@ export function usePublish() {
         publishTid.value = null;
         publishManualTid.value = '';
         publishSeasonId.value = null;
+        publishTimingMode.value = 'now';
         publishTiming.value = '';
         timingNow.value = Date.now();
         publishProgress.value = null;    };
@@ -294,9 +305,10 @@ export function usePublish() {
         }
     };
 
-    // 合集列表需要 Cookie：401 只提示、不拦投稿（留空 = 不进合集）
+    // 合集列表需要 Cookie：401 只提示、不拦投稿（留空 = 不进合集）。
+    // 每次调用都真实请求（后端无缓存）；失败时保留上一次成功的列表，不清空。
     const fetchSeasons = async () => {
-        if (biliSeasonsLoaded.value) return;
+        biliSeasonsLoading.value = true;
         try {
             const res = await fetch('/api/bili/seasons');
             const data = await res.json().catch(() => ({}));
@@ -305,10 +317,12 @@ export function usePublish() {
                 return;
             }
             if (!res.ok) throw new Error((data && data.detail) || ('HTTP ' + res.status));
-            biliSeasons.value = Array.isArray(data) ? data : ((data && data.seasons) || []);
-            biliSeasonsLoaded.value = true;
+            const list = Array.isArray(data) ? data : ((data && data.seasons) || []);
+            biliSeasons.value = Array.isArray(list) ? list : [];
         } catch (e) {
             window.ElementPlus.ElMessage.warning('读取合集失败，可留空投稿: ' + e.message);
+        } finally {
+            biliSeasonsLoading.value = false;
         }
     };
 
@@ -341,7 +355,8 @@ export function usePublish() {
                     tags: publishTags.value.map(t => String(t).trim()).filter(Boolean).join(','),
                     tid: publishTidValue.value,
                     cover_path: publishCover.value || null,
-                    timing: publishTiming.value || null,
+                    // 立即发布传 null（后端按「不定时」处理）；只有定时模式才传时间串
+                    timing: publishTimingMode.value === 'timing' ? (publishTiming.value || null) : null,
                     season_id: publishSeasonId.value || null
                 })
             });
@@ -432,7 +447,9 @@ export function usePublish() {
         publishManualTidError,
         rememberTid,
         biliSeasons,
+        biliSeasonsLoading,
         publishSeasonId,
+        publishTimingMode,
         publishTiming,
         publishProgress,
         publishHasDraft,
