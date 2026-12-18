@@ -84,8 +84,13 @@
             <el-option v-for="sub in (part.sub && part.sub.length ? part.sub : [part])" :key="sub.tid" :label="sub.name" :value="sub.tid" />
           </el-option-group>
         </el-select>
-        <div v-if="biliPartitions.length === 0" style="font-size: 12px; color: var(--text-secondary); margin-top: 4px;">
-          分区列表未加载，将在配置页的默认 tid 下投稿
+        <el-input v-model="publishManualTid" size="small" clearable maxlength="10"
+                  placeholder="或手动填子分区 tid（填了就以手动值为准）" style="margin-top: 8px;" />
+        <div v-if="publishManualTidError" style="font-size: 12px; color: var(--danger); margin-top: 4px;">
+          {{ publishManualTidError }}
+        </div>
+        <div v-else-if="biliPartitions.length === 0" style="font-size: 12px; color: var(--text-secondary); margin-top: 4px;">
+          分区列表未加载（B站 只返回推荐分区），可直接填 tid；留空则在配置页的默认 tid 下投稿
         </div>
       </div>
 

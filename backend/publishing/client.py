@@ -197,41 +197,66 @@ _partitions_cache: dict = {"data": None, "ts": 0.0}
 
 
 def fetch_partitions(sess: requests.Session, *, use_cache: bool = True) -> list[dict]:
-    """投稿分区树（两级）。
+    """投稿分区（顶层 + 子分区）。
 
     **必须传带凭证的 session**：分区接口不认匿名会话，裸 session 只会拿回 -101。
     调用方用 `bili_credentials()` 建会话，并在没配置 Cookie 时先给 401。
     进程内缓存 6 小时，命中缓存时不发请求。
+
+    地址用 member 端 v2（2026-12 实测）：老的 `api.bilibili.com/x/web/archive/typeid`
+    及其变体全部 404；v2 返回的是**扁平子分区数组**且只有 5 条「推荐分区」，
+    归一化交给 `normalize_partitions`（它同时兼容老树形）。
     """
     now = time.time()
     cached = _partitions_cache["data"]
     if use_cache and cached and now - _partitions_cache["ts"] < _PARTITIONS_TTL_SEC:
         return cached
-    raw = _request_json(sess, "GET", f"{BILI_API}/x/web/archive/typeid")
+    raw = _request_json(sess, "GET", f"{BILI_MEMBER}/x/vupre/web/archive/typeid/v2")
     tree = normalize_partitions(raw)
     _partitions_cache.update({"data": tree, "ts": now})
     return tree
 
 
 def normalize_partitions(raw) -> list[dict]:
-    """把 B站 的分区数组统一成 `{tid, name, sub: [{tid, name}]}`（子键兼容 children / sub）。"""
+    """把 B站 的分区数据统一成 `{tid, name, sub: [{tid, name}]}`。
+
+    两种形状都认：
+    - 扁平（member 端 v2）：`{id, parent, parent_name, name}`，按 `parent` 聚合成
+      一个顶层节点，同一 parent 的多条合并进同一个 `sub`；
+    - 树形（老结构）：`{tid, name, children|sub: [...]}`，保持原有行为。
+    """
     tree: list[dict] = []
+    flat: dict[int, dict] = {}
     for item in raw if isinstance(raw, list) else []:
         if not isinstance(item, dict):
             continue
-        tid = _as_int(item.get("tid"))
-        if tid is None:
+        if "tid" in item:                      # 树形：顶层自带 tid
+            tid = _as_int(item.get("tid"))
+            if tid is None:
+                continue
+            children = item.get("children") or item.get("sub") or []
+            subs = []
+            for child in children if isinstance(children, list) else []:
+                if not isinstance(child, dict):
+                    continue
+                child_tid = _as_int(child.get("tid"))
+                if child_tid is None:
+                    continue
+                subs.append({"tid": child_tid, "name": str(child.get("name") or child_tid)})
+            tree.append({"tid": tid, "name": str(item.get("name") or tid), "sub": subs})
             continue
-        children = item.get("children") or item.get("sub") or []
-        subs = []
-        for child in children if isinstance(children, list) else []:
-            if not isinstance(child, dict):
-                continue
-            child_tid = _as_int(child.get("tid"))
-            if child_tid is None:
-                continue
-            subs.append({"tid": child_tid, "name": str(child.get("name") or child_tid)})
-        tree.append({"tid": tid, "name": str(item.get("name") or tid), "sub": subs})
+        # 扁平：id 是子分区，parent/parent_name 是父分区
+        child_tid = _as_int(item.get("id"))
+        parent_tid = _as_int(item.get("parent"))
+        if child_tid is None or parent_tid is None:
+            continue
+        group = flat.setdefault(parent_tid, {
+            "tid": parent_tid,
+            "name": str(item.get("parent_name") or parent_tid),
+            "sub": [],
+        })
+        group["sub"].append({"tid": child_tid, "name": str(item.get("name") or child_tid)})
+    tree.extend(flat.values())
     return tree
 
 
@@ -406,28 +431,44 @@ def submit_archive(sess: requests.Session, payload: dict) -> dict:
 
 
 def normalize_seasons(raw) -> list[dict]:
-    """合集列表统一成 `{season_id, title, video_count}`（B站 字段名随版本漂移，缺则退回 0）。"""
+    """合集列表统一成 `{season_id, title, video_count}`（B站 字段名随版本漂移，缺则退回 0）。
+
+    创作中心真实结构是 `data.seasons[] = [{season: {id, title}, seasonStat, sections,
+    part_episodes}]`，所以优先解 `season` 这一层，取不到再回退到条目顶层。
+    """
     items = raw.get("seasons") if isinstance(raw, dict) else raw
     result: list[dict] = []
     for item in items if isinstance(items, list) else []:
         if not isinstance(item, dict):
             continue
-        season_id = _as_int(item.get("id"))
+        season = item.get("season")
+        inner = season if isinstance(season, dict) else item
+        season_id = _as_int(inner.get("id"))
         if season_id is None:
-            season_id = _as_int(item.get("season_id"))
+            season_id = _as_int(inner.get("season_id"))
         if season_id is None:
             continue
         count = None
         for key in ("ep_count", "video_count", "total", "cnt"):
-            count = _as_int(item.get(key))
+            count = _as_int(inner.get(key))
             if count is not None:
                 break
         if count is None:
-            episodes = item.get("episodes")
-            count = len(episodes) if isinstance(episodes, list) else 0
+            episodes = inner.get("episodes")
+            if isinstance(episodes, list):
+                count = len(episodes)
+        stat = item.get("seasonStat")
+        if count is None and isinstance(stat, dict):
+            for key in ("ep_count", "video_count", "total", "cnt"):
+                count = _as_int(stat.get(key))
+                if count is not None:
+                    break
+        if count is None:
+            parts = item.get("part_episodes")
+            count = len(parts) if isinstance(parts, list) else 0
         result.append({
             "season_id": season_id,
-            "title": str(item.get("title") or season_id),
+            "title": str(inner.get("title") or item.get("title") or season_id),
             "video_count": max(count, 0),
         })
     return result

@@ -154,3 +154,62 @@ def test_normalize_seasons_maps_creative_center_shape():
         {"season_id": 1357, "title": "F1", "video_count": 2},
     ]
     assert client.normalize_seasons(None) == []
+
+
+# ==================== 返修：分区接口 v2 与合集真实返回形状 ====================
+
+# member 端 v2 实测返回（扁平子分区数组，只有 5 条推荐分区）；末尾一条为同父分区合并用例
+PARTITIONS_FLAT_SAMPLE = [
+    {"id": 245, "parent": 223, "parent_name": "汽车", "name": "赛车"},
+    {"id": 249, "parent": 234, "parent_name": "运动", "name": "足球"},
+    {"id": 21, "parent": 160, "parent_name": "生活", "name": "日常"},
+    {"id": 254, "parent": 160, "parent_name": "生活", "name": "手工"},
+]
+
+# 老树形结构（children / sub 两种子键）
+PARTITIONS_TREE_SAMPLE = [
+    {"tid": 234, "name": "运动", "sub": [
+        {"tid": 249, "name": "足球"},
+        {"tid": 235, "name": "篮球"},
+    ]},
+    {"tid": 160, "name": "生活", "children": [{"tid": 21, "name": "日常"}]},
+]
+
+# 创作中心实测返回：合集信息包在 `season` 里
+SEASONS_SAMPLE = {"seasons": [
+    {"season": {"id": 123456, "title": "体育商业"},
+     "seasonStat": {"ep_count": 12}, "sections": [{}], "part_episodes": [{}, {}]},
+    {"season": {"id": 234567, "title": "F1"}},
+    {"season": {"title": "没有 id 的脏数据"}, "seasonStat": {}},
+]}
+
+
+def test_normalize_partitions_groups_flat_recommendations_by_parent():
+    assert client.normalize_partitions(PARTITIONS_FLAT_SAMPLE) == [
+        {"tid": 223, "name": "汽车", "sub": [{"tid": 245, "name": "赛车"}]},
+        {"tid": 234, "name": "运动", "sub": [{"tid": 249, "name": "足球"}]},
+        # 同一 parent 的多条合并进同一个 sub
+        {"tid": 160, "name": "生活", "sub": [
+            {"tid": 21, "name": "日常"},
+            {"tid": 254, "name": "手工"},
+        ]},
+    ]
+    assert client.normalize_partitions([]) == []
+    assert client.normalize_partitions(None) == []
+
+
+def test_normalize_partitions_tree_shape_keeps_tid_and_children():
+    assert client.normalize_partitions(PARTITIONS_TREE_SAMPLE) == [
+        {"tid": 234, "name": "运动", "sub": [
+            {"tid": 249, "name": "足球"},
+            {"tid": 235, "name": "篮球"},
+        ]},
+        {"tid": 160, "name": "生活", "sub": [{"tid": 21, "name": "日常"}]},
+    ]
+
+
+def test_normalize_seasons_unwraps_season_object():
+    assert client.normalize_seasons(SEASONS_SAMPLE) == [
+        {"season_id": 123456, "title": "体育商业", "video_count": 12},
+        {"season_id": 234567, "title": "F1", "video_count": 0},
+    ]

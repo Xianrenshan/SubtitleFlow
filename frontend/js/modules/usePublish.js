@@ -56,6 +56,8 @@ export function usePublish() {
     const biliPartitions = ref([]);          // [{tid, name, sub: [{tid, name}]}]
     const biliPartitionsLoaded = ref(false);
     const publishTid = ref(null);            // 选中的分区 tid（null = 用配置默认值）
+    // B站 member 端 v2 只返回 5 条「推荐分区」，覆盖不到时用手动 tid；填了就以手动值为准
+    const publishManualTid = ref('');
     const publishProgress = ref(null);       // {publish_id, status, progress, bvid, error_message}
 
     const biliSeasons = ref([]);             // [{season_id, title, video_count}]
@@ -86,11 +88,26 @@ export function usePublish() {
         return '';
     });
 
+    // 手动 tid：留空有效；填了必须是正整数（后端 tid 就是纯数字子分区 id）
+    const publishManualTidError = computed(() => {
+        const raw = String(publishManualTid.value || '').trim();
+        if (!raw) return '';
+        return /^\d+$/.test(raw) && Number(raw) > 0 ? '' : '分区 tid 必须是正整数';
+    });
+
+    // 实际提交的 tid：手动值优先，其次下拉选项，最后交给配置默认值（0）
+    const publishTidValue = computed(() => {
+        const raw = String(publishManualTid.value || '').trim();
+        if (/^\d+$/.test(raw) && Number(raw) > 0) return Number(raw);
+        return publishTid.value || 0;
+    });
+
     const publishCanSubmit = computed(() =>
         publishHasDraft.value
         && !!publishTitle.value.trim()
         && publishVideoReady.value
         && !publishTimingError.value
+        && !publishManualTidError.value
         && !publishSubmitting.value);
 
     const publishProgressText = computed(() => {
@@ -144,6 +161,7 @@ export function usePublish() {
         publishRecords.value = [];
         publishBili.value = { enabled: false, default_tid: 0, default_season_id: 0 };
         publishTid.value = null;
+        publishManualTid.value = '';
         publishSeasonId.value = null;
         publishTiming.value = '';
         timingNow.value = Date.now();
@@ -246,7 +264,7 @@ export function usePublish() {
                     title: publishTitle.value,
                     summary: publishSummary.value,
                     tags: publishTags.value.join(','),
-                    tid: publishTid.value || 0,
+                    tid: publishTidValue.value,
                     cover_path: publishCover.value || null,
                     timing: publishTiming.value || null,
                     season_id: publishSeasonId.value || null
@@ -331,6 +349,8 @@ export function usePublish() {
         publishBili,
         biliPartitions,
         publishTid,
+        publishManualTid,
+        publishManualTidError,
         biliSeasons,
         publishSeasonId,
         publishTiming,
