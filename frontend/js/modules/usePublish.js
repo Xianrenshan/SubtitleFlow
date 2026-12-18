@@ -26,6 +26,12 @@ const LAST_TID_KEY = 'subtitleflow.bili.last_tid';
 // 定时记忆：只存最后一次「定时发布」成功提交的时间串（立即发布不写）
 const STORAGE_LAST_TIMING = 'subtitleflow.bili.last_timing';
 
+// 版权记忆：只存最后一次成功提交的版权声明（'1'=自制 / '2'=转载）
+const STORAGE_LAST_COPYRIGHT = 'subtitleflow.bili.last_copyright';
+
+// 发布时机记忆：只存最后一次成功提交的时机模式（'now' / 'timing'）
+const STORAGE_LAST_TIMING_MODE = 'subtitleflow.bili.last_timing_mode';
+
 // el-date-picker 的 value-format 产出本地时间字符串，这里也按本地时间解析（不当 UTC）
 const parseTiming = (value) => new Date(String(value || '').replace(/-/g, '/'));
 
@@ -70,6 +76,28 @@ const pickDefaultTiming = () => {
     // 顺延后仍超出 +15 天（正常不会发生）→ 回退默认值，保证弹窗不带着非法时间
     if (candidate.getTime() > now + TIMING_MAX_MS) return defaultTimingString();
     return formatTiming(candidate);
+};
+
+// 版权声明默认值：上次成功提交过就用它，否则用 draft 接口给的配置默认值
+const pickDefaultCopyright = (fallback) => {
+    try {
+        const raw = localStorage.getItem(STORAGE_LAST_COPYRIGHT) || '';
+        if (raw === '1' || raw === '2') return Number(raw);
+    } catch (e) {
+        // 读不到就用配置默认值
+    }
+    return fallback;
+};
+
+// 发布时机默认值：上次成功提交过就用它，否则「立即发布」
+const pickDefaultTimingMode = () => {
+    try {
+        const raw = localStorage.getItem(STORAGE_LAST_TIMING_MODE) || '';
+        if (raw === 'now' || raw === 'timing') return raw;
+    } catch (e) {
+        // 读不到就用立即发布
+    }
+    return 'now';
 };
 
 export function usePublish() {
@@ -204,6 +232,9 @@ export function usePublish() {
     let timingClockTimer = null;
     // 本次提交的定时时间：只有「定时发布」且投稿走到 submitted/published 才写进 localStorage
     let pendingTimingToRemember = '';
+    // 本次提交的版权与时机模式：投稿成功（submitted/published）后写入，防止轮询期间状态被重开弹窗重置
+    let pendingCopyrightToRemember = 0;
+    let pendingTimingModeToRemember = '';
 
     const clearPublishPolling = () => {
         if (publishPollTimer) {
@@ -261,6 +292,24 @@ export function usePublish() {
         }
     };
 
+    // 记住上次成功提交的版权声明（无论自制/转载都写）
+    const rememberCopyright = (value) => {
+        try {
+            localStorage.setItem(STORAGE_LAST_COPYRIGHT, String(value));
+        } catch (e) {
+            // 写不进去不影响投稿
+        }
+    };
+
+    // 记住上次成功提交的发布时机（立即与定时都写）
+    const rememberTimingMode = (mode) => {
+        try {
+            localStorage.setItem(STORAGE_LAST_TIMING_MODE, String(mode));
+        } catch (e) {
+            // 写不进去不影响投稿
+        }
+    };
+
     const resetPublishState = () => {
         clearPublishPolling();
         clearTimingClock();
@@ -283,8 +332,10 @@ export function usePublish() {
         publishManualTid.value = '';
         publishSeasonId.value = null;
         publishCopyright.value = 2;
-        publishTimingMode.value = 'now';
-        publishTiming.value = '';
+        // 时机沿用上次成功提交的模式；watch 默认非 immediate，初始赋值不触发，
+        // 所以读到 'timing' 时这里直接把定时时间也补上，避免时间框是空的。
+        publishTimingMode.value = pickDefaultTimingMode();
+        publishTiming.value = publishTimingMode.value === 'timing' ? pickDefaultTiming() : '';
         timingNow.value = Date.now();
         publishProgress.value = null;    };
 
@@ -324,8 +375,8 @@ export function usePublish() {
             publishTid.value = readRememberedTid() || publishBili.value.default_tid || null;
             // 0 表示不选合集；定时默认沿用上次钟点（无记忆则次日 19:00）
             publishSeasonId.value = publishBili.value.default_season_id || null;
-            // 版权声明默认取配置（1=自制 / 2=转载），用户可在弹窗里逐条改
-            publishCopyright.value = publishBili.value.copyright === 1 ? 1 : 2;
+            // 版权声明默认值：上次成功提交的版权 > 配置默认（1=自制 / 2=转载）
+            publishCopyright.value = pickDefaultCopyright(publishBili.value.copyright === 1 ? 1 : 2);
             publishTiming.value = pickDefaultTiming();
         } catch (e) {
             resetPublishState();
@@ -395,6 +446,8 @@ export function usePublish() {
         if (!publishCanSubmit.value) return;
         publishSubmitting.value = true;
         pendingTimingToRemember = '';
+        pendingCopyrightToRemember = 0;
+        pendingTimingModeToRemember = '';
         try {
             const res = await fetch('/api/publish/submit', {
                 method: 'POST',
@@ -433,8 +486,11 @@ export function usePublish() {
             }
 
             window.ElementPlus.ElMessage.success('已开始上传，进度见弹窗顶部');
-            // 立即发布（timing 传 null）不记忆；定时发布等 poll 拿到 submitted/published 再落盘
+            // 立即发布（timing 传 null）不记忆时间；定时发布等 poll 拿到 submitted/published 再落盘。
+            // 版权与时机模式无论立即/定时都在成功时记忆。
             pendingTimingToRemember = publishTimingMode.value === 'timing' ? (publishTiming.value || '') : '';
+            pendingCopyrightToRemember = publishCopyright.value;
+            pendingTimingModeToRemember = publishTimingMode.value;
             publishProgress.value = {
                 publish_id: data.publish_id,
                 status: data.status || 'uploading',
@@ -492,11 +548,22 @@ export function usePublish() {
                     clearPublishPolling();
                     if (data.status === 'failed') {
                         pendingTimingToRemember = '';
+                        pendingCopyrightToRemember = 0;
+                        pendingTimingModeToRemember = '';
                         window.ElementPlus.ElMessage.error('投稿失败: ' + (data.error_message || '未知原因'));
                     } else {
-                        // 定时发布真正成功提交后才记忆时间；立即发布 pendingTimingToRemember 为空，不写
+                        // 定时发布真正成功提交后才记忆时间；立即发布 pendingTimingToRemember 为空，不写。
+                        // 版权与时机模式无论立即/定时都记忆。
                         rememberTiming(pendingTimingToRemember);
+                        if (pendingCopyrightToRemember === 1 || pendingCopyrightToRemember === 2) {
+                            rememberCopyright(pendingCopyrightToRemember);
+                        }
+                        if (pendingTimingModeToRemember === 'now' || pendingTimingModeToRemember === 'timing') {
+                            rememberTimingMode(pendingTimingModeToRemember);
+                        }
                         pendingTimingToRemember = '';
+                        pendingCopyrightToRemember = 0;
+                        pendingTimingModeToRemember = '';
                         if (data.bvid) {
                             window.ElementPlus.ElMessage.success('投稿成功: BV ' + data.bvid);
                         }
