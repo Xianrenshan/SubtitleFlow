@@ -4,6 +4,7 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
 from backend.database import get_task, get_crop
+from backend.utils.archive_service import ARCHIVED_MESSAGE
 
 router = APIRouter()
 
@@ -58,6 +59,8 @@ async def download_file(task_id: str, file_type: str):
     task = await get_task(task_id)
     if not task:
         raise HTTPException(404, "任务不存在")
+    if task.archived_at is not None:
+        raise HTTPException(409, ARCHIVED_MESSAGE)
 
     type_map = {
         "video": task.output_video_path,

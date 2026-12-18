@@ -252,6 +252,29 @@
 
 ---
 
+## 归档
+
+归档是**独立标记**（`tasks.archived_at`），不是状态：不改 9 态、不改 `TaskStatus`，
+与「成功/失败/是否发布」正交。
+
+- **隔离方式**：`output/<task_id>/` 同盘 `rename` 到 `output_archive/<task_id>/`；
+  `uploads/` 原始视频不动。跨盘时降级为复制 + 删除（`shutil.move`）。
+- **归档守卫**：`uploading` / `pending` / `processing` 拒绝归档（409「任务正在运行，不能归档」）；
+  该任务有正在投稿的发布记录（`uploading` / `submitting`）同样 409。已归档任务重复归档 409。
+- **列表行为变更**：`GET /api/tasks` **默认只返回未归档**，`archived=1` 只返回已归档。
+  一键清理（`POST /api/tasks/cleanup`）同样只清未归档的 `success` / `failed`。
+- **已归档禁止操作**：下载（`/api/download/*`）、封面预览（`/api/cover/*/preview`）、
+  裁剪（`/api/tasks/*/crop`）、投稿（`/api/publish/submit`）一律 409「任务已归档，请先恢复」。
+  发布弹窗取数（`GET /api/publish/draft/{task_id}`）不报错，改返回 `archived: true`
+  的结构化标记，由前端置灰。
+- **恢复**：目录搬回 `output/<task_id>/`；活跃区同名目录已存在时改名为
+  `<task_id>_restored_1`、`_2`……`task_id` 本身不变。读取路径统一经
+  `artifacts.resolve_task_dir` 解析（先活跃后归档，含 `_restored_*` glob），调用方签名不变。
+- **删除**：归档任务同样可删，删除时活跃区与归档区（含 `_restored_*`）一并清掉。
+- **自动归档**（投稿提交成功即归档）属于后续阶段，本契约暂不涉及。
+
+---
+
 ## 明确不改动（本契约边界）
 
 - **cancel 的可取消集合**保持 `uploading` / `pending` / `processing` 三态：

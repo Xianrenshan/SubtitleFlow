@@ -7,6 +7,7 @@ from pydantic import BaseModel
 
 from backend.database import get_task, create_crop, update_crop, get_crops, get_crop
 from backend.pipeline.crop_service import crop_video, get_video_duration, validate_segments, time_str_to_seconds
+from backend.utils.archive_service import ARCHIVED_MESSAGE
 
 router = APIRouter()
 
@@ -61,6 +62,8 @@ def _remove_to_keep(remove_segments: List[dict], duration: float) -> List[dict]:
 async def create_crop_task(task_id: str, req: CropRequest):
     """提交裁剪任务"""
     task = await get_task(task_id)
+    if task is not None and task.archived_at is not None:
+        raise HTTPException(409, ARCHIVED_MESSAGE)
     if not task or task.status != "success":
         raise HTTPException(400, "任务未完成或不存在")
     if not task.output_video_path or not Path(task.output_video_path).exists():

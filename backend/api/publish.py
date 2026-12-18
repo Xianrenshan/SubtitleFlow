@@ -31,6 +31,7 @@ from backend.publishing.service import (
     load_publish,
     run_publish,
 )
+from backend.utils.archive_service import ARCHIVED_MESSAGE
 
 router = APIRouter()
 
@@ -152,6 +153,28 @@ async def get_publish_draft(task_id: str):
     if not task:
         raise HTTPException(404, "任务不存在")
 
+    bili = _bili_section()
+    bili_defaults = {
+        "enabled": bool(bili.get("enabled", False)),
+        "default_tid": int(bili.get("default_tid") or 0),
+        "default_season_id": int(bili.get("default_season_id") or 0),
+        "copyright": bili_copyright(),
+    }
+    if task.archived_at is not None:
+        # 已归档：不读盘、不报错，返回结构化标记让前端置灰（方案 7.2）
+        return {
+            "task_id": task_id,
+            "archived": True,
+            "has_draft": False,
+            "draft": None,
+            "errors": [],
+            "video": {"original": task.output_video_path, "exists": False},
+            "crops": [],
+            "cover": task.cover_path,
+            "publishes": [_publish_to_dict(r) for r in await _publishes_of_task(task_id)],
+            "bili": bili_defaults,
+        }
+
     source_name = task.original_filename or task.input_video_path or ""
     draft_path = publish_json_path(task_id, source_name)
 
@@ -173,10 +196,10 @@ async def get_publish_draft(task_id: str):
         if crop.status == "success" and crop.output_path
     ]
 
-    bili = _bili_section()
     original = task.output_video_path
     return {
         "task_id": task_id,
+        "archived": False,
         "has_draft": draft is not None,
         "draft": draft,
         "errors": errors,
@@ -187,12 +210,7 @@ async def get_publish_draft(task_id: str):
         "cover": task.cover_path,
         "publishes": [_publish_to_dict(r) for r in await _publishes_of_task(task_id)],
         # 只给默认值，凭证永不下发
-        "bili": {
-            "enabled": bool(bili.get("enabled", False)),
-            "default_tid": int(bili.get("default_tid") or 0),
-            "default_season_id": int(bili.get("default_season_id") or 0),
-            "copyright": bili_copyright(),
-        },
+        "bili": bili_defaults,
     }
 
 
@@ -214,6 +232,8 @@ async def submit_publish(req: PublishSubmitRequest):
     task = await get_task(req.task_id)
     if not task:
         raise HTTPException(404, "任务不存在")
+    if task.archived_at is not None:
+        raise HTTPException(409, ARCHIVED_MESSAGE)
 
     crop_id = req.crop_id or None   # 空串等同于原版，避免同一个视频被算成两个占位
 

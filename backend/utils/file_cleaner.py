@@ -20,10 +20,11 @@ async def clean_old_files():
                 if datetime.fromtimestamp(file.stat().st_mtime) < cutoff:
                     file.unlink()
 
-    # 可选：扫描 output 目录并删除旧任务文件（根据修改时间）
-    output_dir = backend_config.OUTPUT_DIR
-    if output_dir.exists():
-        for sub in output_dir.iterdir():
+    # 可选：扫描 output / output_archive 目录并删除旧任务文件（根据修改时间）
+    for root in (backend_config.OUTPUT_DIR, backend_config.ARCHIVE_DIR):
+        if not root.exists():
+            continue
+        for sub in root.iterdir():
             if sub.is_file() and sub.suffix in [".srt", ".txt", ".json", ".mp4", ".ass"]:
                 if datetime.fromtimestamp(sub.stat().st_mtime) < cutoff:
                     sub.unlink()

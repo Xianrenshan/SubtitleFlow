@@ -1,5 +1,6 @@
 uploads/
 output/
+output_archive/
 logs/
 tasks.db
 __pycache__/

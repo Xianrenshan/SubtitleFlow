@@ -47,6 +47,7 @@ class TaskDB(Base):
     phase = Column(String, default="full")  # 🆕 本次要跑的阶段：asr / translate / burn / full，缺省（含 NULL 历史行）即 full
     run_group_id = Column(String, nullable=True)  # 🆕 执行组号：入队时写，自动模式=batch_id，派活=新 uuid，供刷新还原整组
     cover_path = Column(String, nullable=True)  # 封面图绝对路径（用户素材，不参与流水线与状态机）
+    archived_at = Column(DateTime, nullable=True)  # 归档标记（NULL = 未归档）；不是状态，与 9 态正交
 
 
 class TaskResponse(BaseModel):

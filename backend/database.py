@@ -24,6 +24,11 @@ async def init_db():
                 await conn.execute(text(col_sql))
             except Exception:
                 pass  # 列已存在，忽略
+        # archived_at：用 PRAGMA 显式判断列，重复启动/新库都不会重复 ALTER（幂等迁移）
+        result = await conn.execute(text("PRAGMA table_info(tasks)"))
+        columns = {row[1] for row in result.fetchall()}
+        if "archived_at" not in columns:
+            await conn.execute(text("ALTER TABLE tasks ADD COLUMN archived_at DATETIME"))
 
 async def get_task(task_id: str) -> TaskDB | None:
     async with AsyncSessionLocal() as session:
@@ -123,9 +128,15 @@ async def cancel_task(task_id: str) -> bool:
 
 
 async def get_all_tasks(status: str = None, page: int = 1, page_size: int = 20, search: str = None,
-                        batch_id: str = None, run_group_id: str = None):
+                        batch_id: str = None, run_group_id: str = None, archived: bool = False):
+    """历史列表查询。archived=False（默认）只列未归档；True 只列已归档（契约「归档」）。"""
     async with AsyncSessionLocal() as session:
         stmt = select(TaskDB).order_by(TaskDB.created_at.desc())
+
+        if archived:
+            stmt = stmt.where(TaskDB.archived_at.isnot(None))
+        else:
+            stmt = stmt.where(TaskDB.archived_at.is_(None))
 
         if status:
             statuses = [s.strip() for s in status.split(",") if s.strip()]

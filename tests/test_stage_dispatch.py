@@ -138,8 +138,8 @@ _ART_NAMES = {"en_srt": "demo.srt", "en_txt": "demo.txt", "words_json": "demo_wo
 @pytest.fixture
 def artifacts_root(tmp_path, monkeypatch):
     """把派活前置检查/清产物用的产物根指到 tmp_path（monkeypatch 打在使用处）。"""
-    from backend.pipeline import artifacts as artifacts_module
-    monkeypatch.setattr(artifacts_module, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(backend_config, "OUTPUT_DIR", tmp_path / "output")
+    monkeypatch.setattr(backend_config, "ARCHIVE_DIR", tmp_path / "output_archive")
     return tmp_path
 
 
@@ -312,7 +312,7 @@ def test_list_tasks_exposes_phase_and_group_and_filters(artifacts_root):
 
     result = asyncio.run(_dispatch("translate", [t1, t2]))
     payload = asyncio.run(list_tasks(status=None, search=None, batch_id=None,
-                                     run_group_id=result["run_group_id"],
+                                     run_group_id=result["run_group_id"], archived=False,
                                      page=1, page_size=100))
 
     assert payload["total"] == 2
@@ -428,9 +428,8 @@ def test_download_unknown_task_404(artifacts_root, download_client):
 
 # ========== 重新制作与派活的互恰 ==========
 def test_reprocess_resets_phase_and_group(tmp_path, monkeypatch):
-    from backend.pipeline import artifacts as artifacts_module
-    monkeypatch.setattr(artifacts_module, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(backend_config, "OUTPUT_DIR", tmp_path / "output")
+    monkeypatch.setattr(backend_config, "ARCHIVE_DIR", tmp_path / "output_archive")
 
     tid = _seed(tmp_path, status="translated", phase="translate", run_group_id="old-group")
 

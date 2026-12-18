@@ -7,13 +7,37 @@
 import re
 from pathlib import Path
 
-from backend.config import PROJECT_ROOT
+from backend.config import backend_config
 
 # 与旧 runner 实现保持一致：文件名（不含扩展名）做非法字符替换并截断
 _MAX_STEM_LEN = 50
 
 # 全部产物键（不含 base/output_dir）：用于存在性判断与派活清产物
 _ARTIFACT_KEYS = ("en_srt", "en_txt", "words_json", "zh_srt", "meta", "video")
+
+
+def _task_dir_roots(output_root: Path | None) -> tuple[Path, Path]:
+    """活跃根与归档根。显式 output_root 时归档根取同级 output_archive，保证测试隔离。"""
+    if output_root is not None:
+        return output_root / "output", output_root / "output_archive"
+    return backend_config.OUTPUT_DIR, backend_config.ARCHIVE_DIR
+
+
+def resolve_task_dir(task_id: str, output_root: Path | None = None) -> Path:
+    """优先活跃目录，其次归档目录；恢复改名产生的 `<task_id>_restored_*` 一并兜住。
+
+    归档后 `output/<task_id>/` 不存在，读取一律经这里定位（契约 docs/archive-plan.md 6.3）。
+    每次最多 2 次 exists + 2 次 glob（output/ 条目数百级，开销可忽略）；
+    都不存在时返回活跃目录，交给调用方按"文件不存在"报错。
+    """
+    active_root, archive_root = _task_dir_roots(output_root)
+    for root in (active_root, archive_root):
+        exact = root / task_id
+        if exact.exists():
+            return exact
+        for restored in sorted(root.glob(f"{task_id}_restored_*")):
+            return restored
+    return active_root / task_id
 
 
 def safe_base_name(original_filename: str) -> str:
@@ -23,14 +47,15 @@ def safe_base_name(original_filename: str) -> str:
 
 
 def artifact_paths(task_id: str, original_filename: str, output_root: Path | None = None) -> dict:
-    """由 task_id + 原始文件名推导 `output/<task_id>/` 下全部产物路径。
+    """由 task_id + 原始文件名推导全部产物路径。
 
-    output_root 参数供 runner 传入（测试会 monkeypatch runner.PROJECT_ROOT），
-    缺省用真实项目根。返回 dict 含 base（安全文件名）、output_dir 与各产物 Path。
+    output_root 参数供 runner 传入（PROJECT_ROOT，写入活跃区）；
+    测试通过 monkeypatch backend_config 的 OUTPUT_DIR / ARCHIVE_DIR 隔离。
+    任务目录经 resolve_task_dir 定位：读归档任务时自然落到 output_archive，
+    恢复改名的目录也能命中。返回 dict 含 base（安全文件名）、output_dir 与各产物 Path。
     """
-    root = output_root if output_root is not None else PROJECT_ROOT
     base = safe_base_name(original_filename)
-    output_dir = root / "output" / task_id
+    output_dir = resolve_task_dir(task_id, output_root)
     return {
         "base": base,
         "output_dir": output_dir,

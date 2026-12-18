@@ -48,7 +48,7 @@ async def make_task(tmp_path, filename, status="success"):
 
 async def list_all_tasks():
     return await list_tasks(status=None, search=None, batch_id=None, run_group_id=None,
-                            page=1, page_size=1000)
+                            archived=False, page=1, page_size=1000)
 
 
 def test_upload_confirm_download_preview_chain(tmp_path):

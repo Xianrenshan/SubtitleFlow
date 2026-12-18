@@ -22,6 +22,7 @@ from pydantic import BaseModel
 from backend.config import backend_config
 from backend.covers import COVER_EXTS, match_covers
 from backend.database import get_all_tasks, get_task, update_task
+from backend.utils.archive_service import ARCHIVED_MESSAGE
 
 router = APIRouter()
 
@@ -328,6 +329,8 @@ async def download_pending_cover(name: str):
 @router.get("/cover/{task_id}/preview")
 async def preview_task_cover(task_id: str):
     task = await get_task(task_id)
+    if task is not None and task.archived_at is not None:
+        raise HTTPException(409, ARCHIVED_MESSAGE)
     if not task or not task.cover_path or not Path(task.cover_path).is_file():
         raise HTTPException(404, "封面不存在")
     return FileResponse(task.cover_path)  # 内联展示：不带 filename

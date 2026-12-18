@@ -12,6 +12,7 @@ from backend.database import (
 )
 from backend.config import backend_config
 from backend.pipeline.artifacts import expected_artifacts
+from backend.utils.archive_service import ArchiveError, archive_task, unarchive_task
 from backend import cancellation
 
 router = APIRouter()
@@ -22,16 +23,23 @@ ACTIVE_STATUSES = ("uploading", "pending", "processing")
 # 产物键 → DB 字段（派活清产物时同步置空；en_txt/words_json 无 DB 字段）
 _ARTIFACT_DB_FIELD = {"en_srt": "output_en_srt", "zh_srt": "output_zh_srt", "meta": "output_meta"}
 
+def _task_dirs(task_id: str) -> list[Path]:
+    """任务目录的全部可能位置：活跃/归档 × 原名/恢复改名（契约「归档」）。"""
+    dirs: list[Path] = []
+    for root in (backend_config.OUTPUT_DIR, backend_config.ARCHIVE_DIR):
+        dirs.append(root / task_id)
+        dirs.extend(sorted(root.glob(f"{task_id}_restored_*")))
+    return [d for d in dirs if d.exists()]
+
 def _delete_task_files(task):
-    """删除 uploads 中的源视频和 output/任务ID 整个目录"""
+    """删除 uploads 中的源视频和任务产物目录（活跃区与归档区都删）"""
     # 删除上传文件
     input_path = Path(task.input_video_path) if task.input_video_path else None
     if input_path and input_path.exists():
         input_path.unlink(missing_ok=True)
 
-    # 删除整个 output 子目录
-    output_dir = backend_config.OUTPUT_DIR / task.task_id
-    if output_dir.exists():
+    # 删除整个任务产物目录：归档任务也要能删（只进不出会让归档区无限膨胀）
+    for output_dir in _task_dirs(task.task_id):
         shutil.rmtree(output_dir, ignore_errors=True)
 
     # 删除封面（用户素材存 uploads/covers/<task_id><ext>，不在 output 下）
@@ -52,11 +60,13 @@ async def list_tasks(
     search: Optional[str] = Query(None), # 🆕 新增搜索参数
     batch_id: Optional[str] = Query(None), # 🆕 按批次过滤，用于刷新后还原完整批次
     run_group_id: Optional[str] = Query(None), # 🆕 按执行组过滤，用于派活后/刷新还原整组
+    archived: bool = Query(False), # 归档列表：默认只列未归档，archived=1 只列已归档
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=1000) # 🆕 放宽最大限制
 ):
     tasks, total = await get_all_tasks(status=status, page=page, page_size=page_size, search=search,
-                                       batch_id=batch_id, run_group_id=run_group_id)
+                                       batch_id=batch_id, run_group_id=run_group_id,
+                                       archived=archived)
     return {
         "total": total,
         "page": page,
@@ -80,6 +90,7 @@ async def list_tasks(
                 "phase": t.phase,
                 "run_group_id": t.run_group_id,
                 "cover_path": t.cover_path,
+                "archived_at": t.archived_at.isoformat() if t.archived_at else None,
             }
             for t in tasks
         ]
@@ -128,6 +139,28 @@ async def cancel_task_endpoint(task_id: str):
         raise HTTPException(400, f"任务当前状态为 {task.status}，无法停止")
     cancellation.request(task_id)
     return {"task_id": task_id, "status": "cancelled"}
+
+
+# ==================== 归档 / 恢复（契约 docs/product-contracts.md「归档」） ====================
+@router.post("/tasks/{task_id}/archive")
+async def archive_task_endpoint(task_id: str):
+    """归档：目录搬到 output_archive/<task_id>，历史列表默认不再返回。"""
+    try:
+        await archive_task(task_id)
+    except ArchiveError as exc:
+        raise HTTPException(exc.status_code, str(exc))
+    return {"task_id": task_id, "archived": True}
+
+
+@router.post("/tasks/{task_id}/unarchive")
+async def unarchive_task_endpoint(task_id: str):
+    """恢复：目录搬回 output/<task_id>；冲突时改名为 <task_id>_restored_N。"""
+    try:
+        artifact_dir = await unarchive_task(task_id)
+    except ArchiveError as exc:
+        raise HTTPException(exc.status_code, str(exc))
+    return {"task_id": task_id, "artifact_dir": artifact_dir, "archived": False}
+
 
 # ==================== 新增：重新制作 ====================
 @router.post("/tasks/{task_id}/reprocess")
