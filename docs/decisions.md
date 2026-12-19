@@ -82,3 +82,47 @@ B站 官方开放平台的「视频稿件投递」接口只对**法人**开放�
 
 - 用户主动提出其中某一项
 - 单批发布数量明显上升到手动逐条不可接受的程度
+
+---
+
+## ADR-003 大模型思考模式走配置驱动，不写模型规则表；配置页 UI 暂缓
+
+- 日期：2026-12-19
+- 状态：后端已落地（B1 完成），前端 UI 暂缓（B2 不做）
+
+### 背景
+
+接入百炼的强制思考模型 `glm-5.4` 时暴露出参数兼容问题：
+`enable_thinking=false` 会直接 400（`restricted to True`），而原实现按 `provider` 分支无条件注入该参数，
+等于这类模型完全不可用。同时 `kimi-k3.1-pro` 不接受 `temperature=0.3`，也属同类参数级差异。
+
+### 决定
+
+1. **放弃按模型名匹配的规则表**。账号内 197 个模型，存在 `glm-5.4` / `ZHIPU/GLM-5.4` 等变体，规则不可收敛。
+2. 改为**配置驱动**：每个端点（主 API 与各 fallback）自己声明 `thinking`（`off` / `low` / 不填）、
+   可选 `extra_body`（原样合并，优先级最高）、`temperature` 允许 `null`（不传该参数）。
+3. `llm_adapter.py` 删除所有 `provider` 分支，只做执行，不认模型。
+4. **配错即报错**，不做模型名兜底；用户看日志自行修正配置。
+5. 前端配置页 UI（B2）**暂缓**：目前通过改 `config.json` 即可使用。
+
+### 关键实测结论（避免重新摸索）
+
+- `reasoning_effort` **不能**作为顶层参数交给 litellm：dashscope provider 会抛
+  `UnsupportedParamsError: does not support parameters: ['reasoning_effort']`，请求根本发不出去；
+  必须放进 `extra_body`。
+- `extra_body={"enable_thinking": False}` 经 litellm 可正常关闭 qwen4-max 的思考（reasoning_tokens → 0）。
+- `glm-5.4`：任何关闭类参数都 400，只能 `extra_body={"reasoning_effort": "low"}` 压到最低。
+- `kimi-k3.1-pro`：可完全关闭思考，但**不接受 `temperature != 1`**，必须让 temperature 不传。
+- `thinking_budget` 在 kimi-k3.1-pro 上明确报不支持，不作为方案选项。
+
+### 代价
+
+- 换模型时要自己判断该填 `off` 还是 `low`，配错会直接 400（有日志，无静默）。
+- 旧字段 `enable_thinking` 保留一版做迁移（`false` → `thinking="off"`）并打 deprecated 日志，
+  避免"关闭思考"静默失效。
+
+### 什么情况下重新评估
+
+- 出现新的模型族，其思考参数无法用 `off`/`low`/`extra_body` 三种方式覆盖
+- 配置项数量增长到需要统一管理层（再考虑做前端 UI，即原计划的 B2）
+- litellm 开始原生支持 dashscope 的思考参数映射，可回收 `extra_body` 透传
