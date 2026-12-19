@@ -44,6 +44,16 @@ class BatchAlignmentError(Exception):
         self.actual_count = actual_count
 
 
+def _thinking_of(cfg: dict, label: str) -> Optional[str]:
+    """取端点的思考模式；旧字段 enable_thinking=false 迁移成 "off"，绝不静默丢弃。"""
+    thinking = cfg.get("thinking")
+    if cfg.get("enable_thinking") is False and thinking is None:
+        print(f"⚠️ [deprecated] {label} 仍在使用 enable_thinking=false，已按 thinking=\"off\" 处理；"
+              f"请改用 thinking 字段")
+        return "off"
+    return thinking
+
+
 def _get_api_endpoints(config: dict) -> list:
     """
     构建端点链：[主API, 备用1, 备用2, ...]
@@ -59,9 +69,10 @@ def _get_api_endpoints(config: dict) -> list:
             "base_url": api_cfg.get("base_url", ""),
             "api_key": api_cfg.get("api_key", ""),
             "model": api_cfg.get("model", ""),
-            "temperature": api_cfg.get("temperature", 0.3),
+            "temperature": api_cfg.get("temperature"),
             "max_tokens": api_cfg.get("max_tokens", 1024),
-            "enable_thinking": api_cfg.get("enable_thinking"),
+            "thinking": _thinking_of(api_cfg, "主API"),
+            "extra_body": api_cfg.get("extra_body"),
         })
 
     # 备用 API 列表
@@ -73,9 +84,10 @@ def _get_api_endpoints(config: dict) -> list:
                 "base_url": fb.get("base_url", ""),
                 "api_key": fb.get("api_key", ""),
                 "model": fb.get("model", ""),
-                "temperature": fb.get("temperature") if fb.get("temperature") is not None else api_cfg.get("temperature", 0.3),
+                "temperature": fb.get("temperature") if fb.get("temperature") is not None else api_cfg.get("temperature"),
                 "max_tokens": fb.get("max_tokens") if fb.get("max_tokens") is not None else api_cfg.get("max_tokens", 1024),
-                "enable_thinking": fb.get("enable_thinking"),
+                "thinking": _thinking_of(fb, f"备用API {fb.get('name', '')}"),
+                "extra_body": fb.get("extra_body"),
             })
 
     return endpoints
@@ -87,7 +99,7 @@ def _endpoint_key(ep: dict) -> str:
 
 
 def _call_single_api(ep: dict, prompt: str, system_prompt: str = None,
-                     max_tokens: int = 512, temperature: float = 0.3,
+                     max_tokens: int = 512, temperature: Optional[float] = 0.3,
                      model: str = None) -> str:
     """
     调用单个 API 端点
@@ -102,7 +114,8 @@ def _call_single_api(ep: dict, prompt: str, system_prompt: str = None,
             system_prompt=system_prompt,
             max_tokens=max_tokens,
             temperature=temperature,
-            enable_thinking=ep.get("enable_thinking")
+            thinking=ep.get("thinking"),
+            extra_body=ep.get("extra_body"),
         )
         return result
     except QuotaExhaustedError:
@@ -200,8 +213,8 @@ def _translate_batch_single_endpoint(ep: dict, texts: List[str], system_prompt: 
           f"行数: {len(texts)} 行 | Payload Tokens: {payload_tokens} | "
           f"请求体总 Input Tokens: {total_input_tokens}")
 
-    temperature = ep.get("temperature", 0.3) or 0.3
-    max_tokens = ep.get("max_tokens", 1024) or 1024
+    temperature = ep.get("temperature")
+    max_tokens = ep.get("max_tokens") or 1024
 
     # 单次调用，无重试
     content = send_llm_request(
@@ -213,7 +226,8 @@ def _translate_batch_single_endpoint(ep: dict, texts: List[str], system_prompt: 
         system_prompt=system_prompt,
         max_tokens=max_tokens,
         temperature=temperature,
-        enable_thinking=ep.get("enable_thinking")
+        thinking=ep.get("thinking"),
+        extra_body=ep.get("extra_body"),
     )
 
     # 解析 [序号] 格式（顺带剥离 AI 元话语注释）

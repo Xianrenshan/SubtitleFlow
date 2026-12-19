@@ -1,9 +1,26 @@
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 from typing import Any, Dict, List, Literal, Optional
 from backend.config import DEFAULT_X264_PRESET, config_manager, normalize_x264_preset
 
 router = APIRouter()
+
+
+def _migrate_legacy_thinking(item, label: str):
+    """旧字段 enable_thinking 的迁移：False → thinking="off"。
+
+    已废弃但必须保留一版：旧 config.json 与旧前端提交都还带着它，静默丢弃等于让
+    "关闭思考"悄悄失效（glm-5.4 这类强制思考模型会立刻变成 400）。
+    """
+    if item.enable_thinking is None:
+        return item
+    if item.enable_thinking is False and item.thinking is None:
+        print(f"⚠️ [deprecated] {label}.enable_thinking=false 已废弃，本次按 thinking=\"off\" 生效；"
+              f"请改用 thinking 字段")
+        item.thinking = "off"
+    else:
+        print(f"⚠️ [deprecated] {label}.enable_thinking 已废弃且被忽略（请改用 thinking 字段）")
+    return item
 
 class FeaturesConfig(BaseModel):
     enable_asr_prompt: bool = True
@@ -59,22 +76,35 @@ class ApiFallbackItem(BaseModel):
     model: str = ""
     temperature: Optional[float] = None
     max_tokens: Optional[int] = None
-    enable_thinking: Optional[bool] = None
+    thinking: Optional[Literal["off", "low"]] = None
+    extra_body: Optional[Dict[str, Any]] = None
+    enable_thinking: Optional[bool] = None   # 已废弃，保留一版做迁移，见 _migrate_legacy_thinking
+
+    @model_validator(mode="after")
+    def _migrate_thinking(self):
+        return _migrate_legacy_thinking(self, "online_api.fallbacks[]")
+
 
 class OnlineApiConfig(BaseModel):
     provider: str = "openai"
     base_url: str = ""
     api_key: str = ""
     model: str = "gpt-3.5-turbo"
-    temperature: float = 0.3
-    max_tokens: int = 512
+    temperature: Optional[float] = 0.3
+    max_tokens: int = 2048
     request_delay: float = 0.5
-    enable_thinking: Optional[bool] = None
+    thinking: Optional[Literal["off", "low"]] = None
+    extra_body: Optional[Dict[str, Any]] = None
+    enable_thinking: Optional[bool] = None   # 已废弃，保留一版做迁移，见 _migrate_legacy_thinking
     fallbacks: Optional[List[ApiFallbackItem]] = None
     # 批次大小实际由下面两个字段控制（batch_mode/batch_size 是已废弃的旧开关，已从配置与界面移除）
     max_payload_tokens: int = 400
     max_lines: int = 20
     max_input_tokens: int = 1200
+
+    @model_validator(mode="after")
+    def _migrate_thinking(self):
+        return _migrate_legacy_thinking(self, "online_api")
 
 class SubtitleReconstructionConfig(BaseModel):
     max_clause_chars: int = 84          # 单条字幕最大字符数（约两行）

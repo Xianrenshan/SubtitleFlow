@@ -125,17 +125,60 @@ def test_unknown_provider_defaults_to_openai(monkeypatch):
     assert rec.kwargs["model"] == "openai/x"
 
 
-@pytest.mark.parametrize("provider,enable_thinking,expected", [
-    ("zhipu", False, {"thinking": {"type": "disabled"}}),
-    ("zhipu", True, {"thinking": {"type": "enabled"}}),
-    ("qwen", False, {"enable_thinking": False}),
-    ("deepseek", True, {"include_reasoning": True}),
-])
-def test_thinking_switch_injected_per_provider(monkeypatch, provider, enable_thinking, expected):
+# ========== 思考模式 / 温度（配置驱动，不再有按厂商分支） ==========
+def test_thinking_off_sets_enable_thinking_false(monkeypatch):
     rec = Recorder(result="ok").install(monkeypatch)
-    call(provider=provider, model="m", enable_thinking=enable_thinking)
+    call(thinking="off")
 
-    assert rec.kwargs["extra_body"] == expected
+    assert rec.kwargs["extra_body"] == {"enable_thinking": False}
+
+
+def test_thinking_low_puts_reasoning_effort_in_extra_body(monkeypatch):
+    """B1-0 探针定论：顶层 reasoning_effort 会被 litellm 的 dashscope 参数白名单拒成
+    UnsupportedParamsError（请求都发不出去），只能走 extra_body。"""
+    rec = Recorder(result="ok").install(monkeypatch)
+    call(thinking="low")
+
+    assert "reasoning_effort" not in rec.kwargs
+    assert rec.kwargs["extra_body"] == {"reasoning_effort": "low"}
+
+
+def test_thinking_unset_sends_no_thinking_params(monkeypatch):
+    rec = Recorder(result="ok").install(monkeypatch)
+    call()
+
+    assert "enable_thinking" not in rec.kwargs
+    assert "reasoning_effort" not in rec.kwargs
+    assert "extra_body" not in rec.kwargs
+
+
+def test_extra_body_overrides_thinking_generated_keys(monkeypatch):
+    rec = Recorder(result="ok").install(monkeypatch)
+    call(thinking="off", extra_body={"enable_thinking": True, "top_k": 5})
+
+    assert rec.kwargs["extra_body"] == {"enable_thinking": True, "top_k": 5}
+
+
+def test_temperature_none_is_omitted(monkeypatch):
+    """kimi-k3 系列不接受非默认温度：None 必须完全不出现该键，不能塞 null。"""
+    rec = Recorder(result="ok").install(monkeypatch)
+    call(temperature=None)
+
+    assert "temperature" not in rec.kwargs
+
+
+def test_temperature_defaults_to_omitted(monkeypatch):
+    rec = Recorder(result="ok").install(monkeypatch)
+    call()
+
+    assert "temperature" not in rec.kwargs
+
+
+def test_temperature_is_passed_when_set(monkeypatch):
+    rec = Recorder(result="ok").install(monkeypatch)
+    call(temperature=0.3)
+
+    assert rec.kwargs["temperature"] == 0.3
 
 
 def test_openai_gets_no_extra_body(monkeypatch):

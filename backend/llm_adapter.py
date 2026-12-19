@@ -30,11 +30,12 @@ def send_llm_request(
     prompt: str,
     system_prompt: Optional[str] = None,
     max_tokens: int = 512,
-    temperature: float = 0.3,
-    enable_thinking: bool = False
+    temperature: Optional[float] = None,
+    thinking: Optional[str] = None,
+    extra_body: Optional[dict] = None,
 ) -> str:
     """
-    发送 LLM 请求的统一函数，基于 LiteLLM 实现，并按厂商注入"关闭思考"的专属参数。
+    发送 LLM 请求的统一函数，基于 LiteLLM 实现。
 
     Args:
         provider: 厂商标识 (e.g., 'openai', 'deepseek', 'zhipu', 'qwen')
@@ -44,8 +45,11 @@ def send_llm_request(
         prompt: 用户提示词
         system_prompt: 系统提示词
         max_tokens: 最大生成 token 数
-        temperature: 温度参数
-        enable_thinking: 是否启用推理模式（DeepSeek等使用；智谱/千问由适配层强制关闭）
+        temperature: 温度参数；None 表示不传该字段（kimi-k3 这类只接受默认值的模型需要它）
+        thinking: 思考模式开关，按端点配置驱动，不做模型名判断：
+            "off" → 传 enable_thinking=False；"low" → 传 reasoning_effort="low"；
+            None → 不传任何思考参数（模型自行决定）
+        extra_body: 高级兜底，原样合并进请求体，优先级最高（覆盖 thinking 生成的同名键）
 
     Returns:
         str: 模型返回的文本内容
@@ -84,10 +88,13 @@ def send_llm_request(
     kwargs = {
         "model": litellm_model,
         "messages": messages,
-        "temperature": temperature,
         "max_tokens": max_tokens,
         "stream": False,
     }
+
+    # temperature 为 None 时不传：部分模型（如 kimi-k3 系列）不接受非默认温度，传了就 400
+    if temperature is not None:
+        kwargs["temperature"] = temperature
 
     # 兼容用户在配置文件中填写的 base_url（无论官方还是自建网关 One-API 等）
     if base_url:
@@ -96,21 +103,22 @@ def send_llm_request(
     if api_key:
         kwargs["api_key"] = api_key
 
-    # ========== 4. 分厂商注入关闭思考的专属参数 ==========
-    extra_body = {}
+    # ========== 4. 思考模式（端点配置驱动，不判断模型） ==========
+    # 注意：reasoning_effort 必须走 extra_body。litellm 对 dashscope 有参数白名单，
+    # 放顶层会在本地校验阶段直接抛 UnsupportedParamsError（请求都发不出去）。
+    payload = {}
 
-    if provider == "zhipu":
-        # 智谱：强制关闭思维链
-        extra_body["thinking"] = {"type": "disabled"} if not enable_thinking else {"type": "enabled"}
-    elif provider == "qwen":
-        # 通义千问：使用布尔值关闭推理
-        extra_body["enable_thinking"] = enable_thinking
-    elif "deepseek" in provider.lower():
-        # DeepSeek：沿用布尔控制
-        extra_body["include_reasoning"] = enable_thinking
+    if thinking == "off":
+        payload["enable_thinking"] = False
+    elif thinking == "low":
+        payload["reasoning_effort"] = "low"
 
     if extra_body:
-        kwargs["extra_body"] = extra_body
+        # 高级兜底优先级最高：同名键覆盖 thinking 生成的值
+        payload.update(extra_body)
+
+    if payload:
+        kwargs["extra_body"] = payload
 
     # ========== 5. 发起请求并统一异常处理 ==========
     try:
