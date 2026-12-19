@@ -2,6 +2,7 @@
 
 > 用法：新开一个窗口，复制下面「模板正文」整段，把 `<...>` 占位符改成你要的范围，直接发送。
 > 规则依据：`docs/video-distribution-copy-json-sop.md`；字段契约与校验见 `backend/publishing/draft.py`。
+> 同目录另有 `asr-term-fix.md`（英文专名纠错）、`zh-note-check.md`（中文字幕 AI 元话术检查）。
 
 ## 占位符说明
 
