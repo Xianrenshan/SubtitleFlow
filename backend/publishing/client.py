@@ -551,11 +551,41 @@ def submit_archive(sess: requests.Session, payload: dict) -> dict:
     return {"bvid": data.get("bvid"), "aid": data.get("aid"), "cid": data.get("cid")}
 
 
+def _sum_section_ep_counts(item) -> int | None:
+    """把 `item["sections"]` 里各小节的 epCount 求和，是合集真实总数。
+
+    创作中心实测返回里 `season.ep_count` 是 None、`seasonStat` 只有 view/like/fav，
+    真实数量只落在 `sections.sections[].epCount`（如「飞盘」= 6）；`part_episodes` 只是
+    最多 4 条的预览，拿它当总数会让合集数量永远停在 4。
+
+    `sections` 兼容 dict（`{"sections": [...]}`）与直接 list 两种形状，字段兼容
+    `epCount` / `ep_count`。列表为空或一条都解析不出时返回 None（由调用方继续回退，
+    **不能写 0**——0 也是合法数量，会把"不知道"伪装成"没有"）。
+    """
+    sections = item.get("sections")
+    if isinstance(sections, dict):
+        sections = sections.get("sections")
+    if not isinstance(sections, list):
+        return None
+    total = None
+    for section in sections:
+        if not isinstance(section, dict):
+            continue
+        count = _as_int(section.get("epCount"))
+        if count is None:
+            count = _as_int(section.get("ep_count"))
+        if count is None:
+            continue
+        total = count if total is None else total + count
+    return total
+
+
 def normalize_seasons(raw) -> list[dict]:
     """合集列表统一成 `{season_id, title, video_count}`（B站 字段名随版本漂移，缺则退回 0）。
 
     创作中心真实结构是 `data.seasons[] = [{season: {id, title}, seasonStat, sections,
     part_episodes}]`，所以优先解 `season` 这一层，取不到再回退到条目顶层。
+    数量优先级：season 内嵌计数字段 → 小节 epCount 求和 → seasonStat → part_episodes 条数。
     """
     items = raw.get("seasons") if isinstance(raw, dict) else raw
     result: list[dict] = []
@@ -574,6 +604,8 @@ def normalize_seasons(raw) -> list[dict]:
             count = _as_int(inner.get(key))
             if count is not None:
                 break
+        if count is None:
+            count = _sum_section_ep_counts(item)
         if count is None:
             episodes = inner.get("episodes")
             if isinstance(episodes, list):

@@ -233,3 +233,88 @@ def test_normalize_seasons_unwraps_season_object():
         {"season_id": 123456, "title": "体育商业", "video_count": 12},
         {"season_id": 234567, "title": "F1", "video_count": 0},
     ]
+
+
+# ==================== 修复：合集数量被 part_episodes 截在 4 ====================
+
+# `GET /x2/creative/web/seasons` 实测返回：「飞盘」合集真实 6 条（2 + 4 两个小节），
+# season.ep_count 为 None、seasonStat 没有数量字段，part_episodes 只是 4 条预览
+SEASONS_SECTIONS_SAMPLE = {"seasons": [
+    {"season": {"id": 900001, "title": "飞盘", "ep_count": None},
+     "seasonStat": {"view": 1234, "like": 56, "fav": 7},
+     "sections": {"sections": [
+         {"id": 11, "title": "教学", "epCount": 2},
+         {"id": 12, "title": "比赛", "epCount": 4},
+     ]},
+     "part_episodes": [{}, {}, {}, {}]},
+]}
+
+
+def test_normalize_seasons_sums_section_ep_counts():
+    """真实结构：总计取 sections.sections 各小节 epCount 之和，不能停在 part_episodes 的 4。"""
+    assert client.normalize_seasons(SEASONS_SECTIONS_SAMPLE) == [
+        {"season_id": 900001, "title": "飞盘", "video_count": 6},
+    ]
+
+
+def test_normalize_seasons_accepts_sections_as_plain_list():
+    """sections 直接是 list 时同样能解，ep_count 下划线写法也认。"""
+    raw = {"seasons": [
+        {"season": {"id": 900002, "title": "F1 Academy"},
+         "sections": [{"ep_count": 3}, {"epCount": 2}],
+         "part_episodes": [{}, {}, {}, {}]},
+    ]}
+    assert client.normalize_seasons(raw) == [
+        {"season_id": 900002, "title": "F1 Academy", "video_count": 5},
+    ]
+
+
+def test_normalize_seasons_falls_back_to_part_episodes_without_sections():
+    """没有 sections 时回退 part_episodes 条数（老返回形状保持原行为）。"""
+    raw = {"seasons": [
+        {"season": {"id": 900003, "title": "无小节"},
+         "seasonStat": {"view": 1},
+         "part_episodes": [{}, {}, {}]},
+    ]}
+    assert client.normalize_seasons(raw) == [
+        {"season_id": 900003, "title": "无小节", "video_count": 3},
+    ]
+
+
+def test_normalize_seasons_sections_without_ep_count_falls_back_to_stat():
+    """sections 在但 epCount 全是 None：继续回退，不得把总数写成 0。"""
+    raw = {"seasons": [
+        {"season": {"id": 900004, "title": "全空小节", "ep_count": None},
+         "seasonStat": {"ep_count": 9},
+         "sections": {"sections": [{"epCount": None}, {"ep_count": None}, {}]},
+         "part_episodes": [{}, {}, {}, {}]},
+    ]}
+    assert client.normalize_seasons(raw) == [
+        {"season_id": 900004, "title": "全空小节", "video_count": 9},
+    ]
+
+
+def test_normalize_seasons_sections_without_ep_count_and_empty_stat_uses_parts():
+    """sections 解析不出、seasonStat 也无数量时落到 part_episodes，而不是 0。"""
+    raw = {"seasons": [
+        {"season": {"id": 900005, "title": "无计数"},
+         "seasonStat": {},
+         "sections": {"sections": []},
+         "part_episodes": [{}, {}]},
+    ]}
+    assert client.normalize_seasons(raw) == [
+        {"season_id": 900005, "title": "无计数", "video_count": 2},
+    ]
+
+
+def test_normalize_seasons_keeps_season_ep_count_over_sections():
+    """旧结构 season.ep_count 仍是最高优先，不因新增 sections 求和而被覆盖。"""
+    raw = {"seasons": [
+        {"season": {"id": 900006, "title": "旧结构", "ep_count": 12},
+         "sections": {"sections": [{"epCount": 2}]},
+         "part_episodes": [{}, {}, {}, {}]},
+    ]}
+    assert client.normalize_seasons(raw) == [
+        {"season_id": 900006, "title": "旧结构", "video_count": 12},
+    ]
+
