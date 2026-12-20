@@ -23,7 +23,10 @@ const TAG_MAX_CHARS = 200;
 // 分区记忆：只存最后一次选的子分区 tid，不新增配置键
 const LAST_TID_KEY = 'subtitleflow.bili.last_tid';
 
-// 定时记忆：只存最后一次「定时发布」成功提交的时间串（立即发布不写）
+// 定时记忆（新）：时间控件 change 即写，不等提交
+const STORAGE_LAST_EDITED_TIMING = 'subtitleflow.bili.last_edited_timing';
+
+// 定时记忆（旧）：只保留读取一版做迁移，新键不存在时才读它
 const STORAGE_LAST_TIMING = 'subtitleflow.bili.last_timing';
 
 // 版权记忆：只存最后一次成功提交的版权声明（'1'=自制 / '2'=转载）
@@ -52,19 +55,25 @@ const defaultTimingString = () => {
     return formatTiming(next);
 };
 
-// 弹窗默认定时：上次成功提交过就原样回填那个完整时间（含年月日），
-// 不再按「今天 + 顺延」重建；是否合法交由 publishTimingError 标红拦下。
-// 没有记忆或格式不合法 → 回退次日 19:00。
-const pickDefaultTiming = () => {
+const TIMING_RE = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/;
+
+// 弹窗默认定时优先级：
+//   本条草稿 timing（非空） > localStorage last_edited_timing（格式合法） > 次日 19:00
+// 新键不存在时读旧键 last_timing 做迁移。过期时间照样原样回填、不调整，
+// 是否合法交由 publishTimingError 标红拦下。
+const pickDefaultTiming = (draftTiming) => {
+    const fromDraft = String(draftTiming || '').trim();
+    if (TIMING_RE.test(fromDraft)) return fromDraft;
     let raw = '';
     try {
-        raw = localStorage.getItem(STORAGE_LAST_TIMING) || '';
+        raw = localStorage.getItem(STORAGE_LAST_EDITED_TIMING) || '';
+        if (!raw) raw = localStorage.getItem(STORAGE_LAST_TIMING) || '';
     } catch (e) {
         // 隐私模式等场景读不到，走默认值
         return defaultTimingString();
     }
     const value = String(raw).trim();
-    if (!/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(value)) return defaultTimingString();
+    if (!TIMING_RE.test(value)) return defaultTimingString();
     return value;
 };
 
@@ -106,10 +115,12 @@ export function usePublish() {
     const publishSubmitting = ref(false);
 
     const publishDraft = ref(null);          // 文案草稿（titles/summary/ads/tags_suggest）
+    const publishDraftSource = ref('none');  // 草稿来源：saved / file / none（D1 接口字段）
     const publishErrors = ref([]);           // 服务端校验错误：逐条标红，不静默丢弃
     const publishTitles = ref([]);           // 标题候选（radio）
     const publishTitle = ref('');            // 当前选中的标题（可编辑）
     const publishSummary = ref('');
+    const publishSource = ref('');           // 转载来源链接（草稿字段，预留编辑入口）
     const publishTags = ref([]);             // 标签（可增删，提交前按 TAG_* 规则校验）
     const publishNewTag = ref('');           // 标签输入框的临时值
     const publishAds = ref([]);
@@ -140,6 +151,7 @@ export function usePublish() {
     const timingNow = ref(Date.now());       // 定时窗口校验的时间基准，打开弹窗后定时刷新
 
     const publishHasDraft = computed(() => !!publishDraft.value);
+    const publishDraftSaved = computed(() => publishDraftSource.value === 'saved');
     const publishCoverName = computed(() => {
         const path = publishCover.value || '';
         return path.split(/[\\/]/).pop() || '';
@@ -232,13 +244,135 @@ export function usePublish() {
 
     let publishPollTimer = null;
     let timingClockTimer = null;
-    // 本次提交的定时时间：只有「定时发布」且投稿走到 submitted/published 才写进 localStorage
-    let pendingTimingToRemember = '';
     // 本次提交的版权与时机模式：投稿成功（submitted/published）后写入，防止轮询期间状态被重开弹窗重置
     let pendingCopyrightToRemember = 0;
     let pendingTimingModeToRemember = '';
     // 本次提交的自动归档勾选：同样只在投稿成功后才落盘
     let pendingAutoArchiveToRemember = null;
+
+    // ==================== 编辑即存（D2） ====================
+    // 输入类 500ms 防抖，选择类立即 PUT；失败只提示不阻塞提交、不清空用户输入。
+    const DRAFT_SAVE_DEBOUNCE_MS = 500;
+    let draftSaveTimer = null;
+    let pendingDraftPatch = {};
+    let hydrating = false;          // 回填/重置期间置 true，watcher 不触发保存
+    let timingAutoFill = false;     // 切到「定时发布」自动补时间时，不算用户改时间
+
+    const saveDraftPatch = async (patch) => {
+        const taskId = currentPublishTaskId.value;
+        if (!taskId) return;
+        if (!patch || Object.keys(patch).length === 0) return;
+        try {
+            const res = await fetch('/api/publish/draft/' + encodeURIComponent(taskId), {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(patch)
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(data.detail || ('HTTP ' + res.status));
+        } catch (e) {
+            window.ElementPlus.ElMessage.warning('草稿保存失败: ' + e.message);
+        }
+    };
+
+    const flushDraftSave = async () => {
+        if (draftSaveTimer) {
+            clearTimeout(draftSaveTimer);
+            draftSaveTimer = null;
+        }
+        const patch = pendingDraftPatch;
+        pendingDraftPatch = {};
+        if (Object.keys(patch).length === 0) return;
+        await saveDraftPatch(patch);
+    };
+
+    const queueDraftPatch = (patch) => {
+        Object.assign(pendingDraftPatch, patch);
+        if (draftSaveTimer) clearTimeout(draftSaveTimer);
+        draftSaveTimer = setTimeout(() => { flushDraftSave(); }, DRAFT_SAVE_DEBOUNCE_MS);
+    };
+
+    // 输入类：500ms 防抖
+    watch(publishTitle, (value) => {
+        if (hydrating) return;
+        queueDraftPatch({ title: value });
+    }, { flush: 'sync' });
+
+    watch(publishSummary, (value) => {
+        if (hydrating) return;
+        queueDraftPatch({ summary: value });
+    }, { flush: 'sync' });
+
+    watch(publishSource, (value) => {
+        if (hydrating) return;
+        queueDraftPatch({ source: value });
+    }, { flush: 'sync' });
+
+    watch(publishTags, (tags) => {
+        if (hydrating) return;
+        queueDraftPatch({ tags: [...tags] });
+    }, { deep: true, flush: 'sync' });
+
+    // 选择类：立即保存
+    watch(publishTid, (tid) => {
+        if (hydrating) return;
+        saveDraftPatch({ tid: tid || null });
+    }, { flush: 'sync' });
+
+    watch(publishManualTid, (raw) => {
+        if (hydrating) return;
+        const text = String(raw || '').trim();
+        if (!text) {
+            saveDraftPatch({ tid: publishTid.value || null });
+            return;
+        }
+        // 非法输入由 publishManualTidError 提示，不发送必然 422 的请求
+        if (/^\d+$/.test(text) && Number(text) > 0) {
+            saveDraftPatch({ tid: Number(text) });
+        }
+    }, { flush: 'sync' });
+
+    watch(publishCopyright, (value) => {
+        if (hydrating) return;
+        saveDraftPatch({ copyright: value });
+    }, { flush: 'sync' });
+
+    watch(publishVideoSource, (source) => {
+        if (hydrating) return;
+        saveDraftPatch({
+            crop_id: source === 'crop' ? (publishCropId.value || null) : null
+        });
+    }, { flush: 'sync' });
+
+    watch(publishCropId, (cropId) => {
+        if (hydrating) return;
+        if (publishVideoSource.value !== 'crop') return;
+        saveDraftPatch({ crop_id: cropId || null });
+    }, { flush: 'sync' });
+
+    watch(publishSeasonId, (seasonId) => {
+        if (hydrating) return;
+        saveDraftPatch({ season_id: seasonId || 0 });
+    }, { flush: 'sync' });
+
+    watch(publishAutoArchive, (enabled) => {
+        if (hydrating) return;
+        saveDraftPatch({ auto_archive: !!enabled });
+    }, { flush: 'sync' });
+
+    // 时间控件 change：立即写 last_edited_timing，并同步存进本条草稿
+    watch(publishTiming, (value) => {
+        if (hydrating || timingAutoFill) return;
+        const text = String(value || '').trim();
+        if (text) {
+            try {
+                localStorage.setItem(STORAGE_LAST_EDITED_TIMING, text);
+            } catch (e) {
+                // 写不进去不影响保存
+            }
+        }
+        saveDraftPatch({ timing: text || null });
+    }, { flush: 'sync' });
 
     const clearPublishPolling = () => {
         if (publishPollTimer) {
@@ -254,17 +388,28 @@ export function usePublish() {
         }
     };
 
-    // 关弹窗就停掉基准时钟，别让定时器挂着
+    // 关弹窗就停掉基准时钟，别让定时器挂着；顺手把防抖中的输入落盘
     watch(publishDialogVisible, (visible) => {
-        if (!visible) clearTimingClock();
-    });
-
-    // 切到「定时发布」时补默认时间：有记忆就沿用上次钟点，否则次日 19:00
-    watch(publishTimingMode, (mode) => {
-        if (mode === 'timing') {
-            publishTiming.value = pickDefaultTiming();
+        if (!visible) {
+            clearTimingClock();
+            flushDraftSave();
         }
     });
+
+    // 发布时机属选择类：立即保存（立即发布 → 草稿 timing 清空）
+    watch(publishTimingMode, (mode) => {
+        if (hydrating) return;
+        if (mode === 'timing') {
+            if (!publishTiming.value) {
+                timingAutoFill = true;
+                publishTiming.value = pickDefaultTiming();
+                timingAutoFill = false;
+            }
+            saveDraftPatch({ timing: publishTiming.value || null });
+        } else {
+            saveDraftPatch({ timing: null });
+        }
+    }, { flush: 'sync' });
 
     // 记住上次「手动」选的分区（localStorage，不新增配置键）。
     // 只在用户改动下拉时写入，程序回填的默认值不算「上次选择」，否则改 bili.default_tid 会永久失效。
@@ -283,16 +428,6 @@ export function usePublish() {
             return /^\d+$/.test(raw) && Number(raw) > 0 ? Number(raw) : null;
         } catch (e) {
             return null;
-        }
-    };
-
-    // 记住上次成功发布的定时时间（立即发布不写，值留空时也不写）
-    const rememberTiming = (value) => {
-        if (!value) return;
-        try {
-            localStorage.setItem(STORAGE_LAST_TIMING, String(value));
-        } catch (e) {
-            // 写不进去不影响投稿
         }
     };
 
@@ -324,13 +459,21 @@ export function usePublish() {
     };
 
     const resetPublishState = () => {
+        hydrating = true;
+        if (draftSaveTimer) {
+            clearTimeout(draftSaveTimer);
+            draftSaveTimer = null;
+        }
+        pendingDraftPatch = {};
         clearPublishPolling();
         clearTimingClock();
         publishDraft.value = null;
+        publishDraftSource.value = 'none';
         publishErrors.value = [];
         publishTitles.value = [];
         publishTitle.value = '';
         publishSummary.value = '';
+        publishSource.value = '';
         publishTags.value = [];
         publishNewTag.value = '';
         publishAds.value = [];
@@ -352,11 +495,13 @@ export function usePublish() {
         publishTimingMode.value = pickDefaultTimingMode();
         publishTiming.value = publishTimingMode.value === 'timing' ? pickDefaultTiming() : '';
         timingNow.value = Date.now();
-        publishProgress.value = null;    };
+        publishProgress.value = null;
+    };
 
     const fetchDraft = async () => {
         const taskId = currentPublishTaskId.value;
         if (!taskId) return;
+        hydrating = true;
         publishLoading.value = true;
         try {
             const res = await fetch('/api/publish/draft/' + encodeURIComponent(taskId));
@@ -365,6 +510,7 @@ export function usePublish() {
 
             const draft = data.has_draft ? (data.draft || {}) : null;
             publishDraft.value = draft;
+            publishDraftSource.value = data.draft_source || 'none';
             publishArchived.value = !!data.archived;
             publishErrors.value = data.errors || [];
             publishVideoInfo.value = data.video || { original: '', exists: false };
@@ -376,29 +522,68 @@ export function usePublish() {
                 label: (c.output_path || '').split(/[\\/]/).pop() || c.crop_id
             }));
 
-            const titles = (draft && Array.isArray(draft.titles)) ? draft.titles : [];
-            publishTitles.value = titles.filter(t => typeof t === 'string' && t.trim());
-            publishTitle.value = publishTitles.value[0] || '';
-            publishSummary.value = (draft && typeof draft.summary === 'string') ? draft.summary : '';
-            publishTags.value = (draft && Array.isArray(draft.tags_suggest))
-                ? draft.tags_suggest.filter(t => typeof t === 'string' && t.trim())
+            // 标题：draft.title 优先，并放进候选列表，避免下拉里找不到当前值
+            const titles = (draft && Array.isArray(draft.titles))
+                ? draft.titles.filter(t => typeof t === 'string' && t.trim())
                 : [];
+            const draftTitle = (draft && typeof draft.title === 'string' && draft.title.trim())
+                ? draft.title : '';
+            publishTitles.value = draftTitle && !titles.includes(draftTitle)
+                ? [draftTitle, ...titles]
+                : titles;
+            publishTitle.value = draftTitle || publishTitles.value[0] || '';
+
+            publishSummary.value = (draft && typeof draft.summary === 'string') ? draft.summary : '';
+            const draftTags = (draft && Array.isArray(draft.tags))
+                ? draft.tags
+                : ((draft && Array.isArray(draft.tags_suggest)) ? draft.tags_suggest : []);
+            publishTags.value = draftTags.filter(t => typeof t === 'string' && t.trim());
+            publishSource.value = (draft && typeof draft.source === 'string') ? draft.source : '';
             publishAds.value = (draft && Array.isArray(draft.ads)) ? draft.ads.filter(a => a && typeof a === 'object') : [];
 
-            publishVideoSource.value = 'original';
-            publishCropId.value = '';
-            // 分区默认值优先级：手动 tid（提交时最高）> 记忆的上次选择 > bili.default_tid > 空
-            publishTid.value = readRememberedTid() || publishBili.value.default_tid || null;
-            // 0 表示不选合集；定时默认沿用上次钟点（无记忆则次日 19:00）
-            publishSeasonId.value = publishBili.value.default_season_id || null;
-            // 版权声明默认值：上次成功提交的版权 > 配置默认（1=自制 / 2=转载）
-            publishCopyright.value = pickDefaultCopyright(publishBili.value.copyright === 1 ? 1 : 2);
-            publishTiming.value = pickDefaultTiming();
+            // 视频源 / 裁剪版：草稿里的 crop_id 仍在可用裁剪列表里才回填
+            const draftCropId = (draft && typeof draft.crop_id === 'string') ? draft.crop_id : '';
+            if (draftCropId && publishCrops.value.some(c => c.crop_id === draftCropId)) {
+                publishVideoSource.value = 'crop';
+                publishCropId.value = draftCropId;
+            } else {
+                publishVideoSource.value = 'original';
+                publishCropId.value = '';
+            }
+
+            // 分区优先级：草稿保存的 tid > 记忆的上次选择 > bili.default_tid > 空
+            const savedTid = (draft && typeof draft.tid === 'number') ? draft.tid : null;
+            publishTid.value = savedTid !== null
+                ? (savedTid || null)
+                : (readRememberedTid() || publishBili.value.default_tid || null);
+            publishManualTid.value = '';
+
+            // 合集：草稿保存的 season_id（0 = 不进合集）> 配置默认
+            const savedSeason = (draft && typeof draft.season_id === 'number') ? draft.season_id : null;
+            publishSeasonId.value = savedSeason !== null
+                ? (savedSeason || null)
+                : (publishBili.value.default_season_id || null);
+
+            // 版权：草稿保存的 > 上次成功提交的 > 配置默认（1=自制 / 2=转载）
+            const savedCopyright = (draft && (draft.copyright === 1 || draft.copyright === 2))
+                ? draft.copyright : null;
+            publishCopyright.value = savedCopyright !== null
+                ? savedCopyright
+                : pickDefaultCopyright(publishBili.value.copyright === 1 ? 1 : 2);
+
+            // 自动归档：草稿保存的 > 上次成功提交的勾选
+            publishAutoArchive.value = (draft && typeof draft.auto_archive === 'boolean')
+                ? draft.auto_archive
+                : pickDefaultAutoArchive();
+
+            // 定时：本条草稿 timing（非空）> last_edited_timing > 次日 19:00；过期也原样回填
+            publishTiming.value = pickDefaultTiming(draft && draft.timing);
         } catch (e) {
             resetPublishState();
             publishErrors.value = [e.message];
             window.ElementPlus.ElMessage.error('读取发布文案失败: ' + e.message);
         } finally {
+            hydrating = false;
             publishLoading.value = false;
         }
     };
@@ -461,7 +646,6 @@ export function usePublish() {
         }
         if (!publishCanSubmit.value) return;
         publishSubmitting.value = true;
-        pendingTimingToRemember = '';
         pendingCopyrightToRemember = 0;
         pendingTimingModeToRemember = '';
         pendingAutoArchiveToRemember = null;
@@ -504,9 +688,8 @@ export function usePublish() {
             }
 
             window.ElementPlus.ElMessage.success('已开始上传，进度见弹窗顶部');
-            // 立即发布（timing 传 null）不记忆时间；定时发布等 poll 拿到 submitted/published 再落盘。
+            // 定时时间已在控件 change 时写入 last_edited_timing，提交成功不再写。
             // 版权与时机模式无论立即/定时都在成功时记忆。
-            pendingTimingToRemember = publishTimingMode.value === 'timing' ? (publishTiming.value || '') : '';
             pendingCopyrightToRemember = publishCopyright.value;
             pendingTimingModeToRemember = publishTimingMode.value;
             pendingAutoArchiveToRemember = publishAutoArchive.value;
@@ -529,6 +712,8 @@ export function usePublish() {
     // 先按正常流程提交；被幂等规则拦下（409 已投稿过）时弹二次确认，确认后带 force: true 重发一次。
     // 批量场景没有这条路径——批量遇到 409 仍按拒绝/跳过处理，不带 force。
     const submitPublish = async () => {
+        // 提交前先 flush 一次待发保存（清掉防抖定时器并立即 PUT），避免保存晚于提交
+        await flushDraftSave();
         const result = await doSubmit(false);
         if (result !== 'force') return;
         try {
@@ -566,15 +751,13 @@ export function usePublish() {
                 if (['submitted', 'published', 'failed'].includes(data.status)) {
                     clearPublishPolling();
                     if (data.status === 'failed') {
-                        pendingTimingToRemember = '';
                         pendingCopyrightToRemember = 0;
                         pendingTimingModeToRemember = '';
                         pendingAutoArchiveToRemember = null;
                         window.ElementPlus.ElMessage.error('投稿失败: ' + (data.error_message || '未知原因'));
                     } else {
-                        // 定时发布真正成功提交后才记忆时间；立即发布 pendingTimingToRemember 为空，不写。
-                        // 版权与时机模式无论立即/定时都记忆。
-                        rememberTiming(pendingTimingToRemember);
+                        // 提交成功只写 copyright / timing_mode / auto_archive；
+                        // 定时时间已由控件 change 写入 last_edited_timing，这里不再写。
                         if (pendingCopyrightToRemember === 1 || pendingCopyrightToRemember === 2) {
                             rememberCopyright(pendingCopyrightToRemember);
                         }
@@ -584,7 +767,6 @@ export function usePublish() {
                         if (pendingAutoArchiveToRemember !== null) {
                             rememberAutoArchive(pendingAutoArchiveToRemember);
                         }
-                        pendingTimingToRemember = '';
                         pendingCopyrightToRemember = 0;
                         pendingTimingModeToRemember = '';
                         pendingAutoArchiveToRemember = null;
@@ -605,10 +787,13 @@ export function usePublish() {
         publishLoading,
         publishSubmitting,
         publishDraft,
+        publishDraftSource,
+        publishDraftSaved,
         publishErrors,
         publishTitles,
         publishTitle,
         publishSummary,
+        publishSource,
         publishTags,
         publishNewTag,
         publishTagsError,
@@ -648,6 +833,8 @@ export function usePublish() {
         fetchSeasons,
         submitPublish,
         pollPublish,
-        clearPublishPolling
+        clearPublishPolling,
+        saveDraftPatch,
+        flushDraftSave
     };
 }

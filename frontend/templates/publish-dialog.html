@@ -62,6 +62,7 @@
 
       <!-- 标题 -->
       <div style="margin-bottom: 14px;">
+        <div v-if="publishDraftSaved" style="font-size: 12px; color: var(--text-secondary); margin-bottom: 6px;">已保存的草稿</div>
         <div style="font-size: 13px; font-weight: 600; margin-bottom: 6px;">标题（选一个再改）</div>
         <el-radio-group v-model="publishTitle" style="display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px;">
           <el-radio v-for="(t, idx) in publishTitles" :key="idx" :label="t">{{ t }}</el-radio>
