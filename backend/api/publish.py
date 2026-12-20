@@ -30,6 +30,7 @@ from backend.publishing.draft import (
     TITLE_MAX_COUNT,
     TITLE_MIN_COUNT,
     parse_publish_json,
+    parse_positive_int,
     publish_json_path,
     validate_tags,
 )
@@ -318,25 +319,41 @@ def _saved_draft_values(saved: PublishDraft) -> dict:
 
 
 def _merge_draft(json_draft: dict | None, saved: PublishDraft | None) -> dict | None:
-    """合并结果：草稿有值的键覆盖 json；草稿未填的字段由 json 兜底。"""
-    if saved is None:
-        return json_draft if json_draft is not None else None
+    """合并结果：草稿有值的键覆盖 json；草稿未填的字段由 json 兜底。
+
+    tid / season_id 按「草稿（非 None）> json > 不带该键」处理：json 推荐的
+    分区/合集要能传给前端，但用户已保存的选择优先；都没有时不带键，让前端
+    回落到 bili.default_tid / default_season_id。
+    """
+    if saved is None and not isinstance(json_draft, dict):
+        return None
 
     merged = dict(json_draft) if isinstance(json_draft, dict) else {}
-    saved_values = _saved_draft_values(saved)
+    saved_values = _saved_draft_values(saved) if saved is not None else {}
 
-    if "title" not in saved_values:
-        titles = merged.get("titles")
-        if isinstance(titles, list) and titles and isinstance(titles[0], str):
-            merged["title"] = titles[0]
-    if "tags" not in saved_values:
-        tags_suggest = merged.get("tags_suggest")
-        if isinstance(tags_suggest, list):
-            merged["tags"] = list(tags_suggest)
+    if saved is not None:
+        if "title" not in saved_values:
+            titles = merged.get("titles")
+            if isinstance(titles, list) and titles and isinstance(titles[0], str):
+                merged["title"] = titles[0]
+        if "tags" not in saved_values:
+            tags_suggest = merged.get("tags_suggest")
+            if isinstance(tags_suggest, list):
+                merged["tags"] = list(tags_suggest)
 
-    merged.update(saved_values)
-    if "tags" in saved_values:
-        merged["tags_suggest"] = list(saved_values["tags"])
+        merged.update(saved_values)
+        if "tags" in saved_values:
+            merged["tags_suggest"] = list(saved_values["tags"])
+
+    for key in ("tid", "season_id"):
+        if key in saved_values:
+            merged[key] = saved_values[key]
+            continue
+        value = parse_positive_int(merged.get(key))
+        if value is None:
+            merged.pop(key, None)
+        else:
+            merged[key] = value
     return merged
 
 

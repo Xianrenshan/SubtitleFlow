@@ -44,6 +44,18 @@ def parse_timecode(text: str) -> float:
     return int(hours) * 3600 + int(minutes) * 60 + int(seconds) + int(millis) / 1000
 
 
+def parse_positive_int(value) -> int | None:
+    """正整数或纯数字字符串 → int；其余（bool / 0 / 负数 / 浮点 / 其他字符串）→ None。"""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value > 0 else None
+    if isinstance(value, str) and re.fullmatch(r"[0-9]+", value.strip()):
+        number = int(value.strip())
+        return number if number > 0 else None
+    return None
+
+
 def validate_tags(tags, *, label: str = "tags_suggest", required: bool = False) -> list[str]:
     """标签规则：最多 10 个、逗号拼接后 ≤200 字；`required=True` 时至少 1 个。
 
@@ -126,6 +138,15 @@ def validate_publish_draft(data: dict) -> list[str]:
     tags = data.get("tags_suggest")
     if tags is not None:
         errors.extend(validate_tags(tags))
+
+    # 可选字段：出现就必须合法（字符串纯数字可转），不静默丢弃
+    if "tid" in data and parse_positive_int(data.get("tid")) is None:
+        errors.append("tid 必须是正整数")
+
+    if "season_id" in data:
+        value = data.get("season_id")
+        if value is not None and parse_positive_int(value) is None:
+            errors.append("season_id 必须是正整数或 null")
 
     return errors
 

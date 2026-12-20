@@ -41,6 +41,16 @@ const STORAGE_LAST_AUTO_ARCHIVE = 'subtitleflow.bili.auto_archive';
 // el-date-picker 的 value-format 产出本地时间字符串，这里也按本地时间解析（不当 UTC）
 const parseTiming = (value) => new Date(String(value || '').replace(/-/g, '/'));
 
+// tid / season_id 归一化：正整数或纯数字字符串 → number；其余 → null
+const toPositiveInt = (value) => {
+    if (typeof value === 'number') return Number.isInteger(value) && value > 0 ? value : null;
+    if (typeof value === 'string' && /^[0-9]+$/.test(value.trim())) {
+        const n = Number(value.trim());
+        return n > 0 ? n : null;
+    }
+    return null;
+};
+
 const formatTiming = (date) => {
     const pad = (n) => String(n).padStart(2, '0');
     return date.getFullYear() + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate())
@@ -257,6 +267,7 @@ export function usePublish() {
     let pendingDraftPatch = {};
     let hydrating = false;          // 回填/重置期间置 true，watcher 不触发保存
     let timingAutoFill = false;     // 切到「定时发布」自动补时间时，不算用户改时间
+    let biliSeasonsLoaded = false;  // 合集列表是否成功加载过（用于剔除已删除的合集）
 
     const saveDraftPatch = async (patch) => {
         const taskId = currentPublishTaskId.value;
@@ -422,15 +433,6 @@ export function usePublish() {
         }
     };
 
-    const readRememberedTid = () => {
-        try {
-            const raw = localStorage.getItem(LAST_TID_KEY) || '';
-            return /^\d+$/.test(raw) && Number(raw) > 0 ? Number(raw) : null;
-        } catch (e) {
-            return null;
-        }
-    };
-
     // 记住上次成功提交的版权声明（无论自制/转载都写）
     const rememberCopyright = (value) => {
         try {
@@ -487,6 +489,7 @@ export function usePublish() {
         publishTid.value = null;
         publishManualTid.value = '';
         publishSeasonId.value = null;
+        biliSeasonsLoaded = false;
         publishCopyright.value = 2;
         publishArchived.value = false;
         publishAutoArchive.value = pickDefaultAutoArchive();
@@ -551,17 +554,18 @@ export function usePublish() {
                 publishCropId.value = '';
             }
 
-            // 分区优先级：草稿保存的 tid > 记忆的上次选择 > bili.default_tid > 空
-            const savedTid = (draft && typeof draft.tid === 'number') ? draft.tid : null;
-            publishTid.value = savedTid !== null
-                ? (savedTid || null)
-                : (readRememberedTid() || publishBili.value.default_tid || null);
+            // 分区优先级：草稿 tid > json 推荐的 tid（后端已按此顺序合并）> bili.default_tid > 0
+            const draftTid = draft ? toPositiveInt(draft.tid) : null;
+            publishTid.value = draftTid !== null
+                ? draftTid
+                : (publishBili.value.default_tid || 0);
             publishManualTid.value = '';
 
-            // 合集：草稿保存的 season_id（0 = 不进合集）> 配置默认
-            const savedSeason = (draft && typeof draft.season_id === 'number') ? draft.season_id : null;
-            publishSeasonId.value = savedSeason !== null
-                ? (savedSeason || null)
+            // 合集优先级：草稿 season_id > json 推荐的 season_id > bili.default_season_id > null
+            // 草稿里显式存了 0 表示「不进合集」，不再回落到默认值
+            const hasDraftSeason = !!draft && draft.season_id !== undefined && draft.season_id !== null;
+            publishSeasonId.value = hasDraftSeason
+                ? toPositiveInt(draft.season_id)
                 : (publishBili.value.default_season_id || null);
 
             // 版权：草稿保存的 > 上次成功提交的 > 配置默认（1=自制 / 2=转载）
@@ -609,6 +613,7 @@ export function usePublish() {
     // 每次调用都真实请求（后端无缓存）；失败时保留上一次成功的列表，不清空。
     const fetchSeasons = async () => {
         biliSeasonsLoading.value = true;
+        biliSeasonsLoaded = false;
         try {
             const res = await fetch('/api/bili/seasons');
             const data = await res.json().catch(() => ({}));
@@ -619,6 +624,7 @@ export function usePublish() {
             if (!res.ok) throw new Error((data && data.detail) || ('HTTP ' + res.status));
             const list = Array.isArray(data) ? data : ((data && data.seasons) || []);
             biliSeasons.value = Array.isArray(list) ? list : [];
+            biliSeasonsLoaded = true;
         } catch (e) {
             window.ElementPlus.ElMessage.warning('读取合集失败，可留空投稿: ' + e.message);
         } finally {
@@ -633,6 +639,13 @@ export function usePublish() {
         // 定时窗口随当前时间推移会失效，弹窗开着时每 30s 刷新基准
         timingClockTimer = setInterval(() => { timingNow.value = Date.now(); }, 30000);
         await Promise.all([fetchDraft(), fetchPartitions(), fetchSeasons()]);
+        // 推荐的 season_id 可能已不在当前合集下拉里（用户删过合集）：回落到 null，不显示无效选项
+        if (biliSeasonsLoaded && publishSeasonId.value !== null
+            && !biliSeasons.value.some(s => Number(s.season_id) === Number(publishSeasonId.value))) {
+            hydrating = true;
+            publishSeasonId.value = null;
+            hydrating = false;
+        }
     };
 
     // 真正的提交动作。force=true 只由「仍要重发」二次确认后传入，

@@ -118,6 +118,27 @@ def test_tags_suggest_limits():
         draft(tags_suggest=["甲", 2])))
 
 
+def test_tid_must_be_positive_int_and_accepts_numeric_string():
+    # 合法：正整数 / 纯数字字符串
+    assert validate_publish_draft(draft(tid=21)) == []
+    assert validate_publish_draft(draft(tid="21")) == []
+    # 非法：0 / 负数 / 浮点 / 布尔 / 非数字字符串 / null，都报错不静默丢弃
+    for bad in (0, -1, 1.5, True, "abc", "", None):
+        errors = validate_publish_draft(draft(tid=bad))
+        assert any("tid 必须是正整数" in err for err in errors), bad
+
+
+def test_season_id_must_be_positive_int_or_null():
+    # 合法：正整数 / 纯数字字符串 / null
+    assert validate_publish_draft(draft(season_id=123)) == []
+    assert validate_publish_draft(draft(season_id="123")) == []
+    assert validate_publish_draft(draft(season_id=None)) == []
+    # 非法：0 视为非法，负数 / 浮点 / 布尔 / 非数字字符串同样报错
+    for bad in (0, -1, 1.5, True, "abc"):
+        errors = validate_publish_draft(draft(season_id=bad))
+        assert any("season_id 必须是正整数或 null" in err for err in errors), bad
+
+
 def test_parse_publish_json_separates_no_draft_from_bad_draft():
     # 空内容 / 空白 / 空对象 → 无文案，且不算错误
     for raw in ("", "   \n", "{}"):

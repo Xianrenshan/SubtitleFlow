@@ -186,6 +186,50 @@ def test_saved_partial_draft_merges_with_publish_json(client, tmp_path):
     assert draft["summary"] == VALID_JSON_DRAFT["summary"]
 
 
+def test_merge_tid_and_season_id_priority(client, tmp_path):
+    task_id = _seed_task(tmp_path)
+    _write_publish_json(task_id, {**VALID_JSON_DRAFT, "tid": 160, "season_id": 456})
+
+    # 只有 json：带上 json 推荐的 tid / season_id
+    draft = client.get(f"/api/publish/draft/{task_id}").json()["draft"]
+    assert draft["tid"] == 160
+    assert draft["season_id"] == 456
+
+    # 草稿保存的 tid / season_id 覆盖 json
+    res = client.put(f"/api/publish/draft/{task_id}",
+                     json={"tid": 21, "season_id": 789})
+    assert res.status_code == 200, res.text
+    draft = client.get(f"/api/publish/draft/{task_id}").json()["draft"]
+    assert draft["tid"] == 21
+    assert draft["season_id"] == 789
+
+    # 草稿显式存 season_id=0（不进合集）时也覆盖 json 推荐值
+    res = client.put(f"/api/publish/draft/{task_id}", json={"season_id": 0})
+    assert res.status_code == 200, res.text
+    draft = client.get(f"/api/publish/draft/{task_id}").json()["draft"]
+    assert draft["season_id"] == 0
+
+
+def test_merge_omits_tid_and_season_id_when_neither_has_them(client, tmp_path):
+    task_id = _seed_task(tmp_path)
+    _write_publish_json(task_id, VALID_JSON_DRAFT)
+    res = client.put(f"/api/publish/draft/{task_id}", json={"title": "只保存标题"})
+    assert res.status_code == 200, res.text
+
+    draft = client.get(f"/api/publish/draft/{task_id}").json()["draft"]
+    assert "tid" not in draft
+    assert "season_id" not in draft
+
+
+def test_merge_normalizes_json_numeric_string_tid(client, tmp_path):
+    task_id = _seed_task(tmp_path)
+    _write_publish_json(task_id, {**VALID_JSON_DRAFT, "tid": "160", "season_id": "456"})
+
+    draft = client.get(f"/api/publish/draft/{task_id}").json()["draft"]
+    assert draft["tid"] == 160
+    assert draft["season_id"] == 456
+
+
 @pytest.mark.parametrize("payload, field", [
     ({"tags": []}, "tags"),
     ({"tags": [f"标签{i}" for i in range(11)]}, "tags"),
