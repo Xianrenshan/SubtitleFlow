@@ -52,8 +52,9 @@ const defaultTimingString = () => {
     return formatTiming(next);
 };
 
-// 弹窗默认定时：优先沿用上次成功发布的「钟点」，日期自动落到最近可用的一天；
-// 没有记忆、格式不合法或顺延超窗一律回退次日 19:00。
+// 弹窗默认定时：上次成功提交过就原样回填那个完整时间（含年月日），
+// 不再按「今天 + 顺延」重建；是否合法交由 publishTimingError 标红拦下。
+// 没有记忆或格式不合法 → 回退次日 19:00。
 const pickDefaultTiming = () => {
     let raw = '';
     try {
@@ -62,23 +63,9 @@ const pickDefaultTiming = () => {
         // 隐私模式等场景读不到，走默认值
         return defaultTimingString();
     }
-    const m = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})$/.exec(String(raw).trim());
-    if (!m) return defaultTimingString();
-    const hours = Number(m[4]);
-    const minutes = Number(m[5]);
-    const seconds = Number(m[6]);
-    if (hours > 23 || minutes > 59 || seconds > 59) return defaultTimingString();
-
-    const now = Date.now();
-    const candidate = new Date();
-    candidate.setHours(hours, minutes, seconds, 0);
-    // 该钟点距现在不足 2 小时就顺延一天，直到满足 >= 当前 + 2 小时（跨月/跨年由 Date 处理）
-    while (candidate.getTime() < now + TIMING_MIN_MS) {
-        candidate.setDate(candidate.getDate() + 1);
-    }
-    // 顺延后仍超出 +15 天（正常不会发生）→ 回退默认值，保证弹窗不带着非法时间
-    if (candidate.getTime() > now + TIMING_MAX_MS) return defaultTimingString();
-    return formatTiming(candidate);
+    const value = String(raw).trim();
+    if (!/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(value)) return defaultTimingString();
+    return value;
 };
 
 // 版权声明默认值：上次成功提交过就用它，否则用 draft 接口给的配置默认值
