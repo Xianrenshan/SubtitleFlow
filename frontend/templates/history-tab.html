@@ -18,7 +18,14 @@
     <el-button size="small" type="primary" plain @click="dispatchAndFocus(selectedIds, 'translate')">🌐 翻译 · 需联网</el-button>
     <el-button size="small" type="primary" plain @click="dispatchAndFocus(selectedIds, 'burn')">🎬 压制 · 无需联网可挂机</el-button>
     <el-button size="small" type="primary" @click="dispatchAndFocus(selectedIds, 'full')">⚡ 完整流程 · 自动衔接（翻译需联网）</el-button>
+    <el-button size="small" type="primary" plain :disabled="!canBatchPublish" @click="openBatchPublish">📤 批量发布</el-button>
     <el-button size="small" text @click="clearSelection">取消选择</el-button>
+  </div>
+  <!-- 批量发布队列运行中：显示当前序号，停止只拦后续条目 -->
+  <div v-if="batchPublishRunning" class="history-toolbar" style="border: 1px dashed var(--accent-cyan); border-radius: 8px; padding: 8px 12px; margin-bottom: 12px;">
+    <span style="font-size: 13px; color: var(--text-secondary);">📤 {{ batchPublishStatusText }}</span>
+    <el-button size="small" type="danger" plain @click="stopBatchPublish">⏹ 停止后续</el-button>
+    <span style="font-size: 12px; color: var(--text-secondary);">停止只拦后续条目；当前这条要取消请到处理中心</span>
   </div>
   <div class="history-grid">
     <div v-for="item in filteredHistoryTasks" :key="item.task_id" class="history-card">
@@ -138,6 +145,49 @@
         <el-button @click="coverDialogVisible = false">取消</el-button>
         <el-button type="primary" :loading="coverConfirming" :disabled="!coverMatchResult" @click="confirmCovers">确认绑定 {{ coverCheckedCount }} 张</el-button>
       </span>
+    </template>
+  </el-dialog>
+
+  <!-- 批量发布确认：列出将发布的任务、标题（草稿/json 第一条）、定时（有/无） -->
+  <el-dialog v-model="batchPublishConfirmVisible" title="📤 批量发布确认" width="680px">
+    <div style="font-size: 13px; color: var(--text-secondary); margin-bottom: 10px;">
+      将按勾选顺序逐个发布（共 {{ batchPublishConfirmItems.length }} 条），请求体取各任务当前已保存的草稿：
+    </div>
+    <el-table :data="batchPublishConfirmItems" size="small" style="width: 100%;" max-height="360">
+      <el-table-column type="index" label="#" width="46" />
+      <el-table-column prop="filename" label="任务名" show-overflow-tooltip />
+      <el-table-column prop="title" label="标题" show-overflow-tooltip />
+      <el-table-column label="定时" width="190">
+        <template #default="{ row }">
+          <span v-if="row.timing">有（{{ row.timing }}）</span>
+          <span v-else>无</span>
+        </template>
+      </el-table-column>
+    </el-table>
+    <div style="margin-top: 12px; font-size: 12px; color: var(--text-secondary); line-height: 1.7;">
+      按当前已保存的草稿逐个发布，关闭页面会停止。<br />
+      当前并发：{{ batchPublishMaxConcurrent }}（&gt;1 暂不生效，批量发布固定串行）
+    </div>
+    <template #footer>
+      <el-button @click="batchPublishConfirmVisible = false">取消</el-button>
+      <el-button type="primary" @click="startBatchPublish">开始发布</el-button>
+    </template>
+  </el-dialog>
+
+  <!-- 批量发布汇总：成功 x / 失败 y / 跳过 z，并列出失败与跳过的任务名和原因 -->
+  <el-dialog v-model="batchPublishSummaryVisible" title="批量发布完成" width="560px">
+    <div style="font-size: 15px; font-weight: 600; margin-bottom: 12px;">
+      成功 {{ batchPublishSummary.success }} / 失败 {{ batchPublishSummary.failed }} / 跳过 {{ batchPublishSummary.skipped }}
+    </div>
+    <div v-if="batchPublishSummary.problems.length > 0">
+      <div style="font-size: 13px; color: var(--text-secondary); margin-bottom: 6px;">失败与跳过：</div>
+      <div v-for="(p, idx) in batchPublishSummary.problems" :key="idx" style="font-size: 13px; line-height: 1.9;">
+        <el-tag size="small" :type="p.result === '失败' ? 'danger' : 'info'">{{ p.result }}</el-tag>
+        {{ p.filename }}：{{ p.reason }}
+      </div>
+    </div>
+    <template #footer>
+      <el-button type="primary" @click="batchPublishSummaryVisible = false">知道了</el-button>
     </template>
   </el-dialog>
 </div>

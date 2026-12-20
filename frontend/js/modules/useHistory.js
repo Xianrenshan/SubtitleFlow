@@ -36,6 +36,12 @@ export function useHistory() {
 
     const clearSelection = () => { selectedIds.value = []; };
 
+    // 勾选中状态为 success 的任务（保持勾选顺序），批量发布入口只对它们可用
+    const selectedSuccessTasks = computed(() => {
+        const byId = new Map(historyTasks.value.map(t => [t.task_id, t]));
+        return selectedIds.value.map(id => byId.get(id)).filter(t => t && t.status === 'success');
+    });
+
     const onSearchInput = () => {
         if (debounceTimer) clearTimeout(debounceTimer);
         debounceTimer = setTimeout(() => { fetchHistory(); }, 500);
@@ -184,6 +190,7 @@ export function useHistory() {
         isAllSelected,
         toggleSelectAll,
         clearSelection,
+        selectedSuccessTasks,
         onSearchInput,
         filteredHistoryTasks,
         fetchHistory,

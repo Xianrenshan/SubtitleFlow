@@ -9,6 +9,7 @@ import { useHistory } from './modules/useHistory.js';
 import { useCrop } from './modules/useCrop.js';
 import { useCover } from './modules/useCover.js';
 import { usePublish } from './modules/usePublish.js';
+import { useBatchPublish } from './modules/useBatchPublish.js';
 
 const { ref, reactive, onMounted, onUnmounted, defineAsyncComponent, provide, inject, watch, computed } = window.Vue;
 
@@ -216,8 +217,94 @@ const app = window.Vue.createApp({
         const coverModule = useCover(historyModule.fetchHistory);
         // 发布弹窗：读 _publish.json + 投稿（P2 起含定时与合集）
         const publishModule = usePublish();
+        // 批量发布：历史页勾选后按草稿严格串行发布（D3）
+        const batchPublishModule = useBatchPublish();
 
         const { fetchHistory } = historyModule;
+
+        /* ========== 批量发布入口（历史页工具栏 → 确认清单 → 串行队列） ========== */
+        const canBatchPublish = computed(() =>
+            historyModule.selectedSuccessTasks.value.length > 0
+            && !batchPublishModule.batchPublishRunning.value);
+
+        const openBatchPublish = () => {
+            batchPublishModule.prepareBatchPublish(
+                historyModule.selectedIds.value,
+                historyModule.historyTasks.value
+            );
+        };
+
+        // 队列跑完后刷新历史（自动归档/列表状态可能已变）
+        watch(batchPublishModule.batchPublishRunning, (running, prev) => {
+            if (prev && !running) fetchHistory();
+        });
+
+        /* ========== 处理中心活跃发布（D3）：与流水线活跃轮询并行、互不阻塞 ========== */
+        const activePublishTasks = ref([]);   // /api/publish/active 原样记录
+        let activePublishTimer = null;
+        let activePublishFetching = false;
+        // 取消后先展示「已取消」再移出：本地保留一小段时间，避免下一次轮询立刻抹掉
+        let cancelledPublishCards = [];
+
+        const fetchActivePublishes = async () => {
+            if (activePublishFetching) return;
+            activePublishFetching = true;
+            try {
+                const res = await fetch('/api/publish/active');
+                if (!res.ok) return;
+                const data = await res.json();
+                const serverList = Array.isArray(data) ? data : [];
+                const now = Date.now();
+                cancelledPublishCards = cancelledPublishCards.filter(c => c.until > now);
+                const serverIds = new Set(serverList.map(p => p.publish_id));
+                const merged = serverList.slice();
+                for (const c of cancelledPublishCards) {
+                    if (!serverIds.has(c.publish.publish_id)) merged.push(c.publish);
+                }
+                activePublishTasks.value = merged;
+            } catch (e) {
+                // 任一失败不影响另一个：保留上一次结果，流水线轮询照常
+            } finally {
+                activePublishFetching = false;
+            }
+        };
+
+        const publishPercent = (publish) => {
+            const value = Math.round(Number(publish && publish.progress) || 0);
+            return Math.max(0, Math.min(100, value));
+        };
+
+        const publishStageText = (status) => {
+            if (status === 'uploading') return '发布中';
+            if (status === 'submitting') return '投稿中';
+            if (status === 'cancelled') return '已取消';
+            if (status === 'submitted') return '已提交';
+            if (status === 'published') return '已发布';
+            if (status === 'failed') return '失败';
+            return status || '';
+        };
+
+        const cancelActivePublish = async (publish) => {
+            if (!publish || !publish.publish_id) return;
+            try {
+                const res = await fetch('/api/publish/' + encodeURIComponent(publish.publish_id), {
+                    method: 'DELETE'
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) {
+                    window.ElementPlus.ElMessage.error(data.detail || '取消发布失败');
+                    return;
+                }
+                const cancelled = { ...publish, status: 'cancelled' };
+                activePublishTasks.value = activePublishTasks.value.map(p =>
+                    p.publish_id === publish.publish_id ? cancelled : p);
+                cancelledPublishCards.push({ publish: cancelled, until: Date.now() + 1500 });
+                window.ElementPlus.ElMessage.success('已取消发布');
+                setTimeout(() => { fetchActivePublishes(); }, 1600);
+            } catch (e) {
+                window.ElementPlus.ElMessage.error('取消发布失败: ' + e.message);
+            }
+        };
 
         /* ========== 阶段派活装配（历史页工具栏 → 处理中心大卡） ==========
            useHistory 与 useUpload 无共享实例，接线必须落在 app.js 装配层 */
@@ -294,6 +381,12 @@ const app = window.Vue.createApp({
             skippedWhisper,
             resetMain,
             dispatchAndFocus,
+            openBatchPublish,
+            canBatchPublish,
+            activePublishTasks,
+            publishPercent,
+            publishStageText,
+            cancelActivePublish,
             formatTime,
             formatFileSize,
             formatDate,
@@ -302,7 +395,8 @@ const app = window.Vue.createApp({
             ...historyModule,
             ...cropModule,
             ...coverModule,
-            ...publishModule
+            ...publishModule,
+            ...batchPublishModule
         };
 
         // 修复 resetMain 对 uploadModule 的引用
@@ -318,6 +412,7 @@ const app = window.Vue.createApp({
             await uploadModule.loadPendingUploads();
 
             // ========== 自动检测并恢复运行中的任务 ==========
+            const restoreActiveTasks = async () => {
             try {
                 const activeRes = await fetch('/api/tasks?status=uploading,pending,processing&page=1&page_size=100');
                 if (activeRes.ok) {
@@ -361,6 +456,13 @@ const app = window.Vue.createApp({
             } catch (e) {
                 console.warn('自动检测后台任务失败:', e);
             }
+            };
+
+            // 两个请求并行、互不阻塞：任一失败不影响另一个
+            await Promise.allSettled([restoreActiveTasks(), fetchActivePublishes()]);
+            if (!activePublishTimer) {
+                activePublishTimer = setInterval(fetchActivePublishes, 2000);
+            }
 
             // 加载历史
             fetchHistory();
@@ -374,6 +476,10 @@ const app = window.Vue.createApp({
             if (historyTimer) {
                 clearInterval(historyTimer);
                 historyTimer = null;
+            }
+            if (activePublishTimer) {
+                clearInterval(activePublishTimer);
+                activePublishTimer = null;
             }
             // 清理轮询
             if (uploadModule && uploadModule.clearPolling) {

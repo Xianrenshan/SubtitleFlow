@@ -1,4 +1,37 @@
 <div>
+  <!-- 活跃发布（来自 /api/publish/active）：与流水线任务同形态卡片，圆盘取 publish.progress -->
+  <div v-if="activePublishTasks && activePublishTasks.length > 0" class="glass-card" style="margin-bottom: 16px;">
+    <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; flex-wrap: wrap; gap: 8px;">
+      <strong style="font-size: 14px;">📤 正在发布（{{ activePublishTasks.length }}）</strong>
+      <span style="font-size: 12px; color: var(--text-secondary);">上传中可取消；已提交请去 B 站删除</span>
+    </div>
+    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px;">
+      <div v-for="p in activePublishTasks" :key="p.publish_id"
+           style="border: 1px solid var(--border); border-radius: var(--radius-md); padding: 16px; text-align: center; background: var(--bg-secondary);">
+        <div class="progress-ring" style="margin: 0 auto;">
+          <el-progress type="circle" :percentage="p.status === 'cancelled' ? 100 : publishPercent(p)"
+                       :stroke-width="12" :width="180" :status="p.status === 'cancelled' ? 'warning' : undefined">
+            <template #default>
+              <div class="progress-center">
+                <div class="progress-percent">{{ p.status === 'cancelled' ? '已取消' : publishPercent(p) + '%' }}</div>
+                <div class="progress-step-name">{{ publishStageText(p.status) }}</div>
+              </div>
+            </template>
+          </el-progress>
+        </div>
+        <div style="margin-top: 12px; font-weight: 600; font-size: 13px; word-break: break-word;">{{ p.title || p.task_title || p.task_id }}</div>
+        <div style="margin-top: 4px; font-size: 12px; color: var(--text-secondary); word-break: break-all;">{{ p.task_title || p.task_id }}</div>
+        <div style="margin-top: 12px;">
+          <el-tooltip v-if="p.status === 'submitting'" content="已提交，请去 B 站删除" placement="top">
+            <span><el-button type="danger" plain disabled>⏹ 取消发布</el-button></span>
+          </el-tooltip>
+          <el-button v-else-if="p.status === 'uploading'" type="danger" plain @click="cancelActivePublish(p)">⏹ 取消发布</el-button>
+          <el-tag v-else-if="p.status === 'cancelled'" type="info" size="small">已取消</el-tag>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div class="glass-card" v-if="!task">
     <el-upload class="upload-zone" drag :auto-upload="false" :on-change="onFileChange" accept="video/*,.mkv,.avi,.mov,.flv,.ts" :limit="0" multiple v-model:file-list="fileList">
       <div style="font-size: 32px; margin-bottom: 12px;">📁</div>

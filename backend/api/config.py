@@ -124,6 +124,7 @@ class BiliConfig(BaseModel):
     default_season_id: int = 0    # 默认合集（0 = 不进合集）
     copyright: int = 2            # 版权声明默认值：1=自制 / 2=转载（发布弹窗可逐条改）
     chunk_size_mb: int = 8        # 分片大小（P1 上传用）
+    max_concurrent: int = 1       # 批量发布并发口子；>1 暂不生效（本阶段固定串行）
 
 class ConfigUpdate(BaseModel):
     # 未知情报必须吵出来：曾经出现过前端提交 `subtitle` 而后端只认 `subtitle_reconstruction`，
