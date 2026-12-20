@@ -6,6 +6,7 @@
 - 上传线程里的进度回调通过 `run_coroutine_threadsafe` 回到事件循环写库。
 """
 import asyncio
+import threading
 from pathlib import Path
 
 from sqlalchemy import select, update
@@ -17,6 +18,26 @@ from backend.publishing import client
 from backend.utils import archive_service
 
 DEFAULT_CHUNK_MB = 8
+
+# 取消标志：DELETE 接口置 status=cancelled 的同时打这个内存标记，
+# 上传线程每片之间同步检查（不用每次查库）；DB 状态检查作为兜底。
+_cancel_flags: set[str] = set()
+_cancel_lock = threading.Lock()
+
+
+def mark_cancelled(publish_id: str) -> None:
+    with _cancel_lock:
+        _cancel_flags.add(publish_id)
+
+
+def clear_cancelled(publish_id: str) -> None:
+    with _cancel_lock:
+        _cancel_flags.discard(publish_id)
+
+
+def is_cancelled(publish_id: str) -> bool:
+    with _cancel_lock:
+        return publish_id in _cancel_flags
 
 
 class PublishError(Exception):
@@ -64,6 +85,15 @@ async def update_publish(publish_id: str, **fields) -> None:
         await session.commit()
 
 
+async def _record_is_cancelled(publish_id: str) -> bool:
+    """查发布记录当前是否已被置 cancelled（load_publish 在生产环境读 DB）。"""
+    try:
+        current = await load_publish(publish_id)
+    except Exception:
+        return False
+    return getattr(current, "status", None) == "cancelled"
+
+
 async def auto_archive_after_publish(publish_id: str, task_id: str) -> None:
     """投稿提交成功后自动归档：失败只写日志与 error_message，绝不推翻 submitted。
 
@@ -95,12 +125,29 @@ async def run_publish(publish_id: str, source_url: str, copyright: int | None = 
     if record is None:
         print(f"[publish] ⚠️ 发布记录不存在，放弃: {publish_id}")
         return
+    if getattr(record, "status", None) == "cancelled" or is_cancelled(publish_id):
+        print(f"[publish] ⏹️ 已取消，跳过投稿: {publish_id[:8]}")
+        clear_cancelled(publish_id)
+        return
 
     loop = asyncio.get_running_loop()
     last_written = {"pct": -1}
 
+    def cancelled_from_thread() -> bool:
+        """上传线程里的取消检查：先看内存标记，再兜底查一次记录状态。"""
+        if is_cancelled(publish_id):
+            return True
+        try:
+            future = asyncio.run_coroutine_threadsafe(
+                _record_is_cancelled(publish_id), loop)
+            return bool(future.result(timeout=5))
+        except Exception:
+            return False
+
     def report(sent: int, total: int) -> None:
         """上传线程里的进度回调：只在百分比变化 ≥2 时写库，别把库当计数器刷。"""
+        if cancelled_from_thread():
+            raise client.UploadCancelled("上传已取消")
         pct = int(sent * 85 / total) if total else 0
         pct = max(0, min(89, pct))
         if pct - last_written["pct"] < 2:
@@ -132,9 +179,14 @@ async def run_publish(publish_id: str, source_url: str, copyright: int | None = 
 
         pre = await asyncio.to_thread(client.preupload, sess, str(video))
         await asyncio.to_thread(client.upload_chunks, sess, pre, str(video),
-                                chunk_size=chunk_bytes, on_progress=report)
+                                chunk_size=chunk_bytes, on_progress=report,
+                                should_cancel=cancelled_from_thread)
+        # 分片全部完成后、进入投稿阶段前再确认一次：已取消就不投稿。
+        if is_cancelled(publish_id) or await _record_is_cancelled(publish_id):
+            raise client.UploadCancelled("上传已取消")
 
         await update_publish(publish_id, status="submitting", progress=90)
+        # 从这里开始 submit_archive 已发出：投稿阶段不可取消，忽略取消标志。
         season_id = record.season_id or None
         copyright_value = copyright if copyright in (1, 2) else bili_copyright()
         payload = client.build_archive_payload(
@@ -181,6 +233,9 @@ async def run_publish(publish_id: str, source_url: str, copyright: int | None = 
         # 自动归档放在最后：此时封面、视频、投稿与合集补录都已完成，产物不再被读取。
         if auto_archive:
             await auto_archive_after_publish(publish_id, record.task_id)
+    except client.UploadCancelled:
+        print(f"[publish] ⏹️ 上传已取消 {publish_id[:8]}")
+        await update_publish(publish_id, status="cancelled")
     except client.BiliAPIError as exc:
         print(f"[publish] ❌ B站错误 {publish_id[:8]}: code={exc.code} message={exc.message}")
         await update_publish(publish_id, status="failed", error_message=exc.user_message())
@@ -190,3 +245,5 @@ async def run_publish(publish_id: str, source_url: str, copyright: int | None = 
         print(f"[publish] ❌ 发布失败 {publish_id[:8]}: {exc!r}")
         await update_publish(publish_id, status="failed",
                              error_message=f"{type(exc).__name__}: {exc}")
+    finally:
+        clear_cancelled(publish_id)

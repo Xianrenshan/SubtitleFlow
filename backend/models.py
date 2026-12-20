@@ -2,7 +2,7 @@ from datetime import datetime
 from enum import Enum
 
 from pydantic import BaseModel
-from sqlalchemy import Column, String, Integer, DateTime, Float, JSON
+from sqlalchemy import Column, String, Integer, DateTime, Float, JSON, Boolean
 from sqlalchemy.ext.declarative import declarative_base
 
 Base = declarative_base()
@@ -110,4 +110,28 @@ class PublishRecord(Base):
     cid = Column(Integer, nullable=True)
     error_message = Column(String, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+# ==================== 发布草稿模型（批量发布/草稿持久化，契约 docs/publish-batch-plan.md 2.1） ====================
+
+class PublishDraft(Base):
+    """一个任务的发布草稿（一对一，task_id 主键）。
+
+    字段可空用于表达「用户没填」：GET draft 合并时草稿只覆盖有值的键，
+    未填字段继续由 `_publish.json` 兜底（见 publish-batch-plan 2.2）。
+    """
+    __tablename__ = "publish_drafts"
+
+    task_id = Column(String, primary_key=True)
+    title = Column(String, nullable=True)
+    summary = Column(String, nullable=True)
+    tags = Column(JSON, nullable=True)
+    tid = Column(Integer, nullable=True)
+    copyright = Column(Integer, nullable=True)
+    source = Column(String, nullable=True)
+    crop_id = Column(String, nullable=True)
+    timing = Column(String, nullable=True)
+    season_id = Column(Integer, nullable=True)
+    auto_archive = Column(Boolean, nullable=True)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)

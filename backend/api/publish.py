@@ -11,25 +11,36 @@ P2：定时发布（+2 小时 ~ +15 天，北京时间）与合集下拉。
 - 未配置 Cookie 时提交必须明确 401，不能 500，也不能假装成功。
 """
 import asyncio
+import re
 import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Body, HTTPException
 from pydantic import BaseModel
 from sqlalchemy import select
 
 from backend.config import config_manager
 from backend.database import AsyncSessionLocal, get_crop, get_crops, get_task
-from backend.models import PublishRecord
+from backend.models import PublishDraft, PublishRecord, TaskDB
 from backend.publishing import client
-from backend.publishing.draft import parse_publish_json, publish_json_path
+from backend.publishing.draft import (
+    SUMMARY_MAX_CHARS,
+    TITLE_MAX_CHARS,
+    TITLE_MAX_COUNT,
+    TITLE_MIN_COUNT,
+    parse_publish_json,
+    publish_json_path,
+    validate_tags,
+)
 from backend.publishing.service import (
     PublishError,
     bili_copyright,
     bili_credentials,
     load_publish,
+    mark_cancelled,
     run_publish,
+    update_publish,
 )
 from backend.utils.archive_service import ARCHIVED_MESSAGE
 
@@ -147,6 +158,216 @@ async def _find_blocking_publish(task_id: str, crop_id: str | None) -> PublishRe
         return result.scalars().first()
 
 
+# ==================== 发布草稿（docs/publish-batch-plan.md 2.1 / 3） ====================
+
+_TIMING_RE = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$")
+_DRAFT_COLUMN_FIELDS = (
+    "title", "summary", "tags", "tid", "copyright", "source",
+    "crop_id", "timing", "season_id", "auto_archive",
+)
+
+
+async def _get_saved_draft(task_id: str) -> PublishDraft | None:
+    async with AsyncSessionLocal() as session:
+        result = await session.execute(
+            select(PublishDraft).where(PublishDraft.task_id == task_id))
+        return result.scalar_one_or_none()
+
+
+def _validate_draft_patch(body: dict) -> tuple[dict, list[str]]:
+    """校验 PUT 草稿的部分字段，返回 (可写库字段, 错误列表)。
+
+    规则与 `_publish.json` 一致；只校验/返回 body 里出现的键。
+    `titles` 只做候选列表校验（表里只存选中的 title）。
+    """
+    cleaned: dict = {}
+    errors: list[str] = []
+
+    if "titles" in body and body["titles"] is not None:
+        titles = body["titles"]
+        if not isinstance(titles, list):
+            errors.append(f"titles 必须是数组（{TITLE_MIN_COUNT}–{TITLE_MAX_COUNT} 条）")
+        else:
+            if not TITLE_MIN_COUNT <= len(titles) <= TITLE_MAX_COUNT:
+                errors.append(
+                    f"titles 需要 {TITLE_MIN_COUNT}–{TITLE_MAX_COUNT} 条，当前 {len(titles)} 条")
+            for idx, title in enumerate(titles, 1):
+                if not isinstance(title, str):
+                    errors.append(f"titles 第 {idx} 条不是字符串")
+                elif not title.strip():
+                    errors.append(f"titles 第 {idx} 条为空")
+                elif len(title.strip()) > TITLE_MAX_CHARS:
+                    errors.append(
+                        f"titles 第 {idx} 条超过 {TITLE_MAX_CHARS} 字（当前 {len(title.strip())}）")
+
+    if "title" in body:
+        value = body["title"]
+        if value is None:
+            cleaned["title"] = None
+        elif not isinstance(value, str):
+            errors.append("title 必须是字符串")
+        elif not value.strip():
+            errors.append("title 不能为空")
+        elif len(value.strip()) > TITLE_MAX_CHARS:
+            errors.append(f"title 超过 {TITLE_MAX_CHARS} 字（当前 {len(value.strip())}）")
+        else:
+            cleaned["title"] = value.strip()
+
+    if "summary" in body:
+        value = body["summary"]
+        if value is None:
+            cleaned["summary"] = None
+        elif not isinstance(value, str):
+            errors.append("summary 必须是字符串")
+        elif not value.strip():
+            errors.append("summary 不能为空")
+        elif len(value.strip()) > SUMMARY_MAX_CHARS:
+            errors.append(f"summary 超过 {SUMMARY_MAX_CHARS} 字（当前 {len(value.strip())}）")
+        else:
+            cleaned["summary"] = value
+
+    if "tags" in body:
+        value = body["tags"]
+        if value is None:
+            cleaned["tags"] = None
+        else:
+            tag_errors = validate_tags(value, label="tags", required=True)
+            if tag_errors:
+                errors.extend(tag_errors)
+            else:
+                cleaned["tags"] = [tag.strip() for tag in value]
+
+    if "tid" in body:
+        value = body["tid"]
+        if value is None:
+            cleaned["tid"] = None
+        elif isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            errors.append("tid 必须是非负整数")
+        else:
+            cleaned["tid"] = value
+
+    if "copyright" in body:
+        value = body["copyright"]
+        if value is None:
+            cleaned["copyright"] = None
+        elif isinstance(value, bool) or not isinstance(value, int) or value not in (1, 2):
+            errors.append("copyright 只接受 1（自制）或 2（转载）")
+        else:
+            cleaned["copyright"] = value
+
+    if "source" in body:
+        value = body["source"]
+        if value is None:
+            cleaned["source"] = None
+        elif not isinstance(value, str):
+            errors.append("source 必须是字符串")
+        else:
+            cleaned["source"] = value
+
+    if "crop_id" in body:
+        value = body["crop_id"]
+        if value is None or value == "":
+            cleaned["crop_id"] = None
+        elif not isinstance(value, str):
+            errors.append("crop_id 必须是字符串")
+        else:
+            cleaned["crop_id"] = value
+
+    if "timing" in body:
+        value = body["timing"]
+        if value is None:
+            cleaned["timing"] = None
+        elif not isinstance(value, str) or not _TIMING_RE.match(value.strip()):
+            errors.append("timing 必须是 YYYY-MM-DD HH:mm:ss")
+        else:
+            try:
+                datetime.strptime(value.strip(), "%Y-%m-%d %H:%M:%S")
+            except ValueError:
+                errors.append("timing 必须是合法的 YYYY-MM-DD HH:mm:ss")
+            else:
+                cleaned["timing"] = value.strip()
+
+    if "season_id" in body:
+        value = body["season_id"]
+        if value is None:
+            cleaned["season_id"] = None
+        elif isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            errors.append("season_id 必须是非负整数")
+        else:
+            cleaned["season_id"] = value
+
+    if "auto_archive" in body:
+        value = body["auto_archive"]
+        if value is None:
+            cleaned["auto_archive"] = None
+        elif not isinstance(value, bool):
+            errors.append("auto_archive 必须是布尔值")
+        else:
+            cleaned["auto_archive"] = value
+
+    return cleaned, errors
+
+
+def _saved_draft_values(saved: PublishDraft) -> dict:
+    values = {}
+    for field in _DRAFT_COLUMN_FIELDS:
+        value = getattr(saved, field)
+        if value is not None:
+            values[field] = list(value) if field == "tags" else value
+    return values
+
+
+def _merge_draft(json_draft: dict | None, saved: PublishDraft | None) -> dict | None:
+    """合并结果：草稿有值的键覆盖 json；草稿未填的字段由 json 兜底。"""
+    if saved is None:
+        return json_draft if json_draft is not None else None
+
+    merged = dict(json_draft) if isinstance(json_draft, dict) else {}
+    saved_values = _saved_draft_values(saved)
+
+    if "title" not in saved_values:
+        titles = merged.get("titles")
+        if isinstance(titles, list) and titles and isinstance(titles[0], str):
+            merged["title"] = titles[0]
+    if "tags" not in saved_values:
+        tags_suggest = merged.get("tags_suggest")
+        if isinstance(tags_suggest, list):
+            merged["tags"] = list(tags_suggest)
+
+    merged.update(saved_values)
+    if "tags" in saved_values:
+        merged["tags_suggest"] = list(saved_values["tags"])
+    return merged
+
+
+@router.put("/publish/draft/{task_id}")
+async def save_publish_draft(task_id: str, body: dict = Body(...)):
+    """保存草稿：body 为部分字段，只更新出现的键（未出现的保持原值）。"""
+    task = await get_task(task_id)
+    if not task:
+        raise HTTPException(404, "任务不存在")
+    if task.archived_at is not None:
+        raise HTTPException(409, ARCHIVED_MESSAGE)
+
+    cleaned, errors = _validate_draft_patch(body if isinstance(body, dict) else {})
+    if errors:
+        raise HTTPException(422, "；".join(errors))
+
+    async with AsyncSessionLocal() as session:
+        result = await session.execute(
+            select(PublishDraft).where(PublishDraft.task_id == task_id))
+        saved = result.scalar_one_or_none()
+        if saved is None:
+            saved = PublishDraft(task_id=task_id)
+            session.add(saved)
+        for field, value in cleaned.items():
+            setattr(saved, field, value)
+        saved.updated_at = datetime.utcnow()
+        await session.commit()
+
+    return {"task_id": task_id, "saved": True}
+
+
 @router.get("/publish/draft/{task_id}")
 async def get_publish_draft(task_id: str):
     """一次拿全弹窗所需数据：文案、校验错误、视频源、裁剪版、封面、发布记录。"""
@@ -168,6 +389,7 @@ async def get_publish_draft(task_id: str):
             "archived": True,
             "has_draft": False,
             "draft": None,
+            "draft_source": "none",
             "errors": [],
             "video": {"original": task.output_video_path, "exists": False},
             "crops": [],
@@ -179,12 +401,21 @@ async def get_publish_draft(task_id: str):
     source_name = task.original_filename or task.input_video_path or ""
     draft_path = publish_json_path(task_id, source_name)
 
-    draft, errors = None, []
+    json_draft, errors = None, []
     if draft_path.is_file():
         try:
-            draft, errors = parse_publish_json(draft_path.read_text(encoding="utf-8"))
+            json_draft, errors = parse_publish_json(draft_path.read_text(encoding="utf-8"))
         except OSError as exc:
             errors = [f"读取文案文件失败: {exc}"]
+
+    saved = await _get_saved_draft(task_id)
+    draft = _merge_draft(json_draft, saved)
+    if saved is not None:
+        draft_source = "saved"
+    elif json_draft is not None:
+        draft_source = "file"
+    else:
+        draft_source = "none"
 
     crops = [
         {
@@ -203,6 +434,7 @@ async def get_publish_draft(task_id: str):
         "archived": False,
         "has_draft": draft is not None,
         "draft": draft,
+        "draft_source": draft_source,
         "errors": errors,
         # 视频源：原版是否存在由前端展示，裁掉广告版在 crops 里
         "video": {"original": original,
@@ -225,6 +457,40 @@ async def list_publishes_by_task(task_id: str):
         "task_id": task_id,
         "publishes": [_publish_to_dict(r) for r in await _publishes_of_task(task_id)],
     }
+
+
+@router.get("/publish/active")
+async def list_active_publishes():
+    """正在投稿的记录（uploading / submitting），供处理中心合并显示与取消。"""
+    async with AsyncSessionLocal() as session:
+        result = await session.execute(
+            select(PublishRecord)
+            .where(PublishRecord.status.in_(("uploading", "submitting")))
+            .order_by(PublishRecord.created_at.desc())
+        )
+        records = list(result.scalars().all())
+
+    task_ids = {record.task_id for record in records}
+    tasks: dict[str, TaskDB] = {}
+    if task_ids:
+        async with AsyncSessionLocal() as session:
+            result = await session.execute(
+                select(TaskDB).where(TaskDB.task_id.in_(task_ids)))
+            tasks = {task.task_id: task for task in result.scalars().all()}
+
+    items = []
+    for record in records:
+        task = tasks.get(record.task_id)
+        items.append({
+            "publish_id": record.publish_id,
+            "task_id": record.task_id,
+            "task_title": task.original_filename if task else None,
+            "title": record.title,
+            "progress": record.progress,
+            "status": record.status,
+            "bvid": record.bvid,
+        })
+    return items
 
 
 @router.post("/publish/submit")
@@ -313,6 +579,24 @@ async def get_publish(publish_id: str):
     if not record:
         raise HTTPException(404, "发布记录不存在")
     return _publish_to_dict(record)
+
+
+@router.delete("/publish/{publish_id}")
+async def cancel_publish(publish_id: str):
+    """取消投稿：仅未提交前有效；已提交必须去 B 站删除。"""
+    record = await load_publish(publish_id)
+    if not record:
+        raise HTTPException(404, "发布记录不存在")
+    if record.status in ("submitted", "published"):
+        raise HTTPException(409, "已提交，请去 B 站删除")
+    if record.status == "cancelled":
+        return {"publish_id": publish_id, "status": "cancelled"}
+    if record.status not in ("uploading", "submitting"):
+        raise HTTPException(409, f"当前状态不可取消: {record.status}")
+
+    await update_publish(publish_id, status="cancelled")
+    mark_cancelled(publish_id)
+    return {"publish_id": publish_id, "status": "cancelled"}
 
 
 @router.get("/bili/partitions")

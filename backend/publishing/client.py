@@ -47,6 +47,10 @@ _USER_AGENT = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                "(KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36")
 
 
+class UploadCancelled(Exception):
+    """分片上传过程中用户取消：不是错误，调用方保持 cancelled 状态、不投稿。"""
+
+
 class BiliAPIError(Exception):
     """B站接口返回非 0 code（或返回体不是 JSON）。
 
@@ -446,10 +450,11 @@ def _upos_json(resp: requests.Response) -> dict:
 
 
 def upload_chunks(sess: requests.Session, pre: dict, file_path: str, *,
-                  chunk_size: int = 0, on_progress=None) -> dict:
+                  chunk_size: int = 0, on_progress=None, should_cancel=None) -> dict:
     """upos 三段式：初始化 → 逐片 PUT → 合并（biliup 同款）。
 
     协议若变（B站 真会改），只改这一个函数；`on_progress(sent, total)` 在每片上传后回调。
+    `should_cancel()` 在每片之间（以及合并前）调用，返回真则抛 UploadCancelled 停止上传。
     鉴权头统一 `X-Upos-Auth`（不是 `Authorization`，那是 cos 线路用的）。
     """
     path = Path(file_path)
@@ -472,6 +477,8 @@ def upload_chunks(sess: requests.Session, pre: dict, file_path: str, *,
     sent = 0
     with path.open("rb") as fh:
         for index in range(1, chunks + 1):
+            if should_cancel and should_cancel():
+                raise UploadCancelled(f"分片上传已取消（第 {index} 片前）")
             blob = fh.read(chunk)
             sent += len(blob)
             resp = sess.put(
@@ -488,6 +495,9 @@ def upload_chunks(sess: requests.Session, pre: dict, file_path: str, *,
             parts.append({"partNumber": index, "eTag": _part_etag(resp)})
             if on_progress:
                 on_progress(sent, total_size)
+
+    if should_cancel and should_cancel():
+        raise UploadCancelled("分片上传已取消（合并前）")
 
     # 3) 合并：响应必须 OK == 1
     done = _upos_json(sess.post(
