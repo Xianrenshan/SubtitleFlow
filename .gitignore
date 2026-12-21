@@ -17,3 +17,4 @@ tools_code
 tools/asr_bench/out/
 frontend-app/node_modules/
 .DS_Store
+.trae-html-share-packages/
