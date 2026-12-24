@@ -10,7 +10,7 @@
       :status-text="publishStageText(activePublishTasks[0].status)"
       :title="activePublishTasks[0].title || activePublishTasks[0].task_title"
       :subtitle="activePublishTasks[0].task_id"
-      :badge="activePublishTasks[0].batch_id ? (activePublishTasks[0].batch_seq + '/' + activePublishTasks[0].total) : ''"
+      :badge="activePublishTasks[0].batch_id && activePublishTasks[0].batch_seq && activePublishTasks[0].total ? (activePublishTasks[0].batch_seq + '/' + activePublishTasks[0].total) : ''"
       :state="activePublishTasks[0].status === 'cancelled' ? 'warning' : 'normal'"
       @badge-click="batchDetailVisible = true">
       <template #actions>
