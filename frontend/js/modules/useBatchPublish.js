@@ -22,7 +22,7 @@ const deriveTitle = (draft) => {
     return '';
 };
 
-export function useBatchPublish() {
+export function useBatchPublish(options = {}) {
     const batchPublishConfirmVisible = ref(false);
     const batchPublishConfirmItems = ref([]);   // [{task_id, filename, title, timing}]
     const batchPublishMaxConcurrent = ref(1);   // 仅读取展示；>1 暂不生效（固定串行）
@@ -177,6 +177,10 @@ export function useBatchPublish() {
                 batchPublishSummaryVisible.value = true;
             }
             await fetchActiveBatch();
+            // 提交成功后清空历史页勾选并刷新列表：勾选状态已交给后端批次队列
+            if (queued > 0 && typeof options.onCommitted === 'function') {
+                options.onCommitted();
+            }
         } catch (e) {
             window.ElementPlus.ElMessage.error('提交失败：' + e.message);
         } finally {

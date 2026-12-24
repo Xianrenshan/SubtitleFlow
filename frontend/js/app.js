@@ -76,10 +76,42 @@ const PublishDialog = defineAsyncComponent(async () => {
 
 let progressCardUid = 0;
 
-const ProgressCard = defineAsyncComponent(async () => {
-    const html = await fetch('./templates/progress-card.html').then(r => r.text());
-    return {
-        template: html,
+// 内联模板，不用 defineAsyncComponent：生产版 Vue 对异步组件加载失败是静默渲染空白，
+// 排查不到原因。这里模板只有 30 行，内联最稳。
+const ProgressCard = {
+        template: `
+<div class="progress-card" style="position: relative; text-align: center;">
+  <div style="position: relative; width: 180px; height: 180px; margin: 0 auto;">
+    <div class="progress-ring">
+      <el-progress type="circle" :percentage="percent" :width="180" :stroke-width="12"
+                   :color="'url(#gradient-' + uid + ')'"
+                   :status="state === 'warning' ? 'warning' : undefined">
+        <template #default>
+          <div class="progress-center">
+            <div class="progress-percent">{{ percent }}%</div>
+            <div class="progress-step-name">{{ statusText }}</div>
+            <div v-if="extra" style="font-size: 12px; color: var(--success); margin-top: 4px;">{{ extra }}</div>
+          </div>
+        </template>
+      </el-progress>
+    </div>
+    <div v-if="badge" style="position: absolute; top: -10px; right: -10px; background: var(--accent-cyan); color: white; border-radius: 12px; padding: 2px 10px; font-size: 12px; font-weight: bold; cursor: pointer; box-shadow: 0 2px 8px rgba(0,0,0,0.2);"
+         @click="$emit('badge-click')">[{{ badge }}]</div>
+    <svg width="0" height="0">
+      <defs>
+        <linearGradient :id="'gradient-' + uid" x1="0%" y1="0%" x2="100%" y2="0%">
+          <stop offset="0%" stop-color="#06b6d4" />
+          <stop offset="100%" stop-color="#3b82f6" />
+        </linearGradient>
+      </defs>
+    </svg>
+  </div>
+  <div v-if="title" style="margin-top: 12px; font-weight: 600; font-size: 13px; word-break: break-word;">{{ title }}</div>
+  <div v-if="subtitle" style="margin-top: 4px; font-size: 12px; color: var(--text-secondary); word-break: break-all;">{{ subtitle }}</div>
+  <div v-if="$slots.actions" style="margin-top: 12px;">
+    <slot name="actions"></slot>
+  </div>
+</div>`,
         props: {
             percent: { type: Number, default: 0 },
             statusText: { type: String, default: '' },
@@ -94,8 +126,7 @@ const ProgressCard = defineAsyncComponent(async () => {
             const uid = ++progressCardUid;
             return { uid };
         }
-    };
-});
+};
 
 /* ==================== 2. 主 App 创建与挂载 ==================== */
 
@@ -242,7 +273,13 @@ const app = window.Vue.createApp({
         // 发布弹窗：读 _publish.json + 投稿（P2 起含定时与合集）
         const publishModule = usePublish();
         // 批量发布：确认清单提交后端批次队列（E2，进度与停止来自 /api/publish/batch/active）
-        const batchPublishModule = useBatchPublish();
+        const batchPublishModule = useBatchPublish({
+            // 批量发布提交成功后与派活一致：清空勾选并刷新列表
+            onCommitted: () => {
+                if (historyModule.clearSelection) historyModule.clearSelection();
+                historyModule.fetchHistory();
+            }
+        });
 
         const { fetchHistory } = historyModule;
 
