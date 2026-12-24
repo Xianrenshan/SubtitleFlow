@@ -38,7 +38,7 @@ task_id | 原标题 | 有无压制成品（<base>_subtitled.mp4）| 已有 _publ
 
 子代理必须遵守：
 - 标题：把该任务的英文字幕 <base>.txt 读完到末尾（标题质量靠这个），不许只读开头
-- 简介：按 SOP 模块二，3–5 句、100–150 字，**不要写长、不要打磨**
+- 简介：按 SOP 模块二，一段 2–4 句、60–120 字，**把标题展开**，不要写长、不要打磨
 - 标签：3–6 个，不带 # 号
 - 分区 tid：读分区表选一个子分区，必填
 - 合集 season_id：只在已有合集里选明显匹配的，没有合适的就不写
@@ -47,7 +47,7 @@ task_id | 原标题 | 有无压制成品（<base>_subtitled.mp4）| 已有 _publ
 【第三步：落盘与自检】
 输出 output/<task_id>/<base>_publish.json：
   titles（4 条，第 1 条直译，每条 ≤80 字）
-  summary（3–5 句）
+  summary（一段 2–4 句，展开标题）
   ads（可为空；时间轴 HH:MM:SS,mmm，start < end）
   tags_suggest（3–6 个）
   tid（必填，必须在分区表里存在）
