@@ -132,7 +132,7 @@ B站 官方开放平台的「视频稿件投递」接口只对**法人**开放�
 ## ADR-004 批量发布：草稿落库 + 前端串行队列，不做批量编辑界面、不做后端队列、不做并发
 
 - 日期：2026-12-20
-- 状态：代码完成（D1–D3 已提交），**真实批量投稿尚未端到端验证**
+- 状态：部分已被 ADR-005 取代（队列改为后端批次）；D1–D2（草稿落库、编辑即写）仍有效
 
 ### 背景
 
@@ -152,8 +152,9 @@ B站 官方开放平台的「视频稿件投递」接口只对**法人**开放�
    本条草稿时间 > 最近编辑过的完整时间（`last_edited_timing`）> 次日 19:00。
    **过期不调整、不顺延**，原样回填，由 `publishTimingError` 标红拦下（用户明确要求：
    "过期了就过期了，让人去管"）。
-5. **串行队列放前端**，不放后端。用户明确否决后端队列：
-   "可能以为自己不跑了才关掉，结果发现它还在跑，效果很不好"。关页面即停止。
+5. ~~**串行队列放前端**，不放后端~~ —— **已由 ADR-005 取代**（原决定与理由：用户原话
+   "可能以为自己不跑了才关掉，结果发现它还在跑，效果很不好"，故当时选择关页面即停止；
+   后续实测证明"刷新即停"不可接受，改为后端批次队列）。
 6. **进度复用处理中心那张活跃表**，同形态 180px 圆盘。新增 `GET /api/publish/active`
    把投稿中的记录并入，不新做页面、不动 9 态任务机。
 7. **并发只留配置口子** `bili.max_concurrent`（默认 1），代码固定串行，不实现调度。
@@ -176,3 +177,59 @@ B站 官方开放平台的「视频稿件投递」接口只对**法人**开放�
 - 真机跑出问题（优先修，不在本 ADR 范围内推翻设计）
 - 单批规模大到串行等待不可接受 → 再评估并发调度（口子已留）
 - 用户开始频繁要求批量改标题 → 才考虑做批量编辑界面
+
+---
+
+## ADR-005 批量发布改为后端批次队列（取代 ADR-004 第 5 条）
+
+- 日期：2026-12-24
+- 状态：已落地（E1 后端队列、E2 前端接入均已完成）
+
+### 背景
+
+D3（ADR-004）把批量发布的串行队列放在前端。真实使用中"刷新即停"不可接受：
+用户关掉或刷新页面后队列静默丢失、没有任何提示，用户以为还在跑，实际已断——
+这正是 ADR-004 当初担心的反面，且比"关掉后还在后台跑"更糟。
+
+### 实测发现的两个问题
+
+1. **刷新/关闭页面队列静默丢失**：没有提示，用户以为还在发布，实际队列已经断了。
+2. **排队中的条目在处理中心不可见**：只有 `submit` 成功、产生 `uploading` 记录后
+   才出现圆盘；批次里其余的"排队中"任务完全看不到。
+
+### 决定与当前设计
+
+1. **批次落表**：新表 `publish_batches`（`batch_id` / `status` / `total` /
+   `stop_requested` / `auto_archive_all`）；`publishes` 新增 `batch_id`、`batch_seq`；
+   `PublishRecord.status` 新增 `pending`。建批次时为每条创建 `pending` 记录并保存
+   当时的草稿快照，之后改草稿不影响已排队批次。
+2. **单 worker 串行消费**：`backend/publishing/queue_worker.py` 全局单协程，取最早
+   `running` 批次 → 取 `batch_seq` 最小的 `pending` 条目 → 幂等检查（同 `task_id` +
+   `crop_id` 已有 `submitted/published` 则该条标 `cancelled / 已投稿过`）→ 复用
+   `publish_id` 调 `run_publish`；失败不连坐后续条目；批次无 `pending` 后置 `done`。
+3. **停止语义**：`POST /api/publish/batch/{batch_id}/stop` 只置 `stop_requested`；
+   worker 在两条之间检查，为真则把剩余 `pending` 全部改 `cancelled`、批次置 `stopped`；
+   当前正在跑的条目不打断（要中断上传请用现有 `DELETE /api/publish/{publish_id}`）。
+4. **重启恢复**：后端启动时（worker 启动前）把 `uploading/submitting` 记录标
+   `failed（服务重启中断）`，`running` 批次保留继续消费剩余 `pending`，`queued` 批次
+   改 `running`；已提交的不重发。
+5. **接口**：`POST /api/publish/batch`（body `{task_ids, auto_archive_all}`，返回
+   `batch_id/queued/total/skipped`）、`GET /api/publish/batch/active`、
+   `GET /api/publish/batch/{batch_id}`、`POST /api/publish/batch/{batch_id}/stop`；
+   `GET /api/publish/active` 扩展返回 `pending`（`progress=0`），处理中心显示「排队中」。
+6. **前端**：批量发布只做确认预览后 `POST /api/publish/batch`；顶部进度条与停止按钮
+   轮询 `/api/publish/batch/active`，刷新/换设备后自动恢复；确认弹窗新增「本批全部
+   自动归档」总开关（`auto_archive_all` 覆盖各条草稿，记忆在 localStorage
+   `subtitleflow.bili.batch_auto_archive`）；返回的 `skipped` 明细进入汇总弹窗。
+
+### 代价
+
+- 不再"关页面即停"：要停必须显式点停止（或在处理中心取消当前条上传）。
+- 后端重启会中断正在上传的那一条（标失败，不自动重传），同批剩余 `pending` 继续。
+- 全局单 worker 串行，不实现并发调度（`bili.max_concurrent` 仍只是展示口子）。
+
+### 什么情况下重新评估
+
+- 批量规模大到单 worker 串行等待不可接受 → 再评估并发调度。
+- 需要"关页面即停"的临时场景出现 → 显式停止已覆盖，一般不必回退前端队列。
+- 多进程/多实例部署 → 单 worker 假设失效，需要改成带锁的队列消费者。

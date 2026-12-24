@@ -217,15 +217,16 @@ const app = window.Vue.createApp({
         const coverModule = useCover(historyModule.fetchHistory);
         // 发布弹窗：读 _publish.json + 投稿（P2 起含定时与合集）
         const publishModule = usePublish();
-        // 批量发布：历史页勾选后按草稿严格串行发布（D3）
+        // 批量发布：确认清单提交后端批次队列（E2，进度与停止来自 /api/publish/batch/active）
         const batchPublishModule = useBatchPublish();
 
         const { fetchHistory } = historyModule;
 
-        /* ========== 批量发布入口（历史页工具栏 → 确认清单 → 串行队列） ========== */
+        /* ========== 批量发布入口（历史页工具栏 → 确认清单 → 后端批次） ========== */
         const canBatchPublish = computed(() =>
             historyModule.selectedSuccessTasks.value.length > 0
-            && !batchPublishModule.batchPublishRunning.value);
+            && !batchPublishModule.activeBatch.value
+            && !batchPublishModule.batchPublishSubmitting.value);
 
         const openBatchPublish = () => {
             batchPublishModule.prepareBatchPublish(
@@ -234,9 +235,9 @@ const app = window.Vue.createApp({
             );
         };
 
-        // 队列跑完后刷新历史（自动归档/列表状态可能已变）
-        watch(batchPublishModule.batchPublishRunning, (running, prev) => {
-            if (prev && !running) fetchHistory();
+        // 后台批次结束后刷新历史（自动归档/列表状态可能已变）
+        watch(batchPublishModule.activeBatch, (batch, prev) => {
+            if (prev && !batch) fetchHistory();
         });
 
         /* ========== 处理中心活跃发布（D3）：与流水线活跃轮询并行、互不阻塞 ========== */
@@ -275,6 +276,7 @@ const app = window.Vue.createApp({
         };
 
         const publishStageText = (status) => {
+            if (status === 'pending') return '排队中';
             if (status === 'uploading') return '发布中';
             if (status === 'submitting') return '投稿中';
             if (status === 'cancelled') return '已取消';
@@ -463,6 +465,7 @@ const app = window.Vue.createApp({
             if (!activePublishTimer) {
                 activePublishTimer = setInterval(fetchActivePublishes, 2000);
             }
+            batchPublishModule.startBatchPolling();
 
             // 加载历史
             fetchHistory();
@@ -481,6 +484,7 @@ const app = window.Vue.createApp({
                 clearInterval(activePublishTimer);
                 activePublishTimer = null;
             }
+            batchPublishModule.stopBatchPolling();
             // 清理轮询
             if (uploadModule && uploadModule.clearPolling) {
                 uploadModule.clearPolling();

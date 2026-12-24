@@ -1,19 +1,17 @@
 /**
- * useBatchPublish.js - 历史页批量发布：确认清单 + 严格串行队列
+ * useBatchPublish.js - 历史页批量发布：确认清单 + 后端批次队列（E2）
  *
- * 契约见 docs/publish-batch-plan.md 4.3：
- * - 按勾选顺序逐条发布，上一条到终态（submitted / published / failed / cancelled）
- *   才发下一条，严禁并发提交；
- * - 请求体取 GET /api/publish/draft/{task_id} 的合并草稿（已保存草稿 > _publish.json）；
- * - video.exists === false → skipped「无成品视频」；
- * - POST /api/publish/submit 409 → skipped（已投稿过 / 后端原话）；
- * - 停止只拦后续条目，不中断当前这条（当前条要取消请到处理中心点取消）。
+ * 契约见 docs/publish-queue-plan.md 第 6 / 7 节：
+ * - 点「开始发布」只 POST /api/publish/batch，把清单与草稿快照交给后端 worker；
+ * - 进度与停止都来自后端（GET /api/publish/batch/active），刷新页面自动恢复；
+ * - 返回的 skipped 明细展示在汇总弹窗；
+ * - 「本批全部自动归档」覆盖各条草稿，记忆在 localStorage。
  */
 const { ref, reactive, computed } = window.Vue;
 
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-const POLL_INTERVAL_MS = 2000;
-const POLL_MAX_ERRORS = 5;
+const AUTO_ARCHIVE_ALL_KEY = 'subtitleflow.bili.batch_auto_archive';
+const BATCH_POLL_INTERVAL_MS = 2000;
+const BATCH_TERMINAL_STATUSES = ['submitted', 'published', 'failed', 'cancelled'];
 
 const deriveTitle = (draft) => {
     if (!draft || typeof draft !== 'object') return '';
@@ -28,23 +26,31 @@ export function useBatchPublish() {
     const batchPublishConfirmVisible = ref(false);
     const batchPublishConfirmItems = ref([]);   // [{task_id, filename, title, timing}]
     const batchPublishMaxConcurrent = ref(1);   // 仅读取展示；>1 暂不生效（固定串行）
+    const batchPublishSubmitting = ref(false);
+    const batchPublishAutoArchiveAll = ref(localStorage.getItem(AUTO_ARCHIVE_ALL_KEY) === '1');
 
-    const batchPublishRunning = ref(false);
-    const batchPublishTotal = ref(0);
-    const batchPublishCurrent = ref(0);         // 当前序号（1-based）
-    const batchPublishCurrentName = ref('');
-    const batchPublishItems = ref([]);          // [{task_id, filename, status, reason, bvid}]
+    const activeBatch = ref(null);              // /api/publish/batch/active 的首个批次（含 items）
 
     const batchPublishSummaryVisible = ref(false);
-    const batchPublishSummary = reactive({ success: 0, failed: 0, skipped: 0, problems: [] });
+    const batchPublishSummary = reactive({ queued: 0, skipped: 0, problems: [] });
 
-    let batchPublishQueue = [];
-    let stopRequested = false;
+    let batchPollTimer = null;
+    let batchPollFetching = false;
 
-    const batchPublishStatusText = computed(() => {
-        if (!batchPublishRunning.value) return '';
-        return '正在发布 ' + batchPublishCurrent.value + '/' + batchPublishTotal.value
-            + (batchPublishCurrentName.value ? ' · ' + batchPublishCurrentName.value : '');
+    const batchProgressText = computed(() => {
+        const batch = activeBatch.value;
+        if (!batch) return '';
+        const items = Array.isArray(batch.items) ? batch.items : [];
+        const total = Number(batch.total) || items.length;
+        const current = items.find(i => i.status === 'uploading' || i.status === 'submitting')
+            || items.find(i => i.status === 'pending');
+        const done = items.filter(i => BATCH_TERMINAL_STATUSES.includes(i.status)).length;
+        const n = current && current.batch_seq ? current.batch_seq : done;
+        const currentLabel = current
+            ? (current.filename || current.title || current.task_id || '')
+            : '收尾中';
+        const stopHint = batch.stop_requested ? '（正在停止）' : '';
+        return '本批 ' + n + '/' + total + ' · 当前 ' + currentLabel + stopHint;
     });
 
     // 只读取展示并发口子：>1 暂不生效，本模块始终严格串行
@@ -91,8 +97,8 @@ export function useBatchPublish() {
 
     // 点「📤 批量发布」：非 success 的提示并跳过，success 的逐条取草稿做确认清单
     const prepareBatchPublish = async (selectedIds, tasks) => {
-        if (batchPublishRunning.value) {
-            window.ElementPlus.ElMessage.warning('批量发布正在进行中');
+        if (batchPublishSubmitting.value) {
+            window.ElementPlus.ElMessage.warning('正在提交批量发布');
             return;
         }
         const byId = new Map((tasks || []).map(t => [t.task_id, t]));
@@ -114,7 +120,6 @@ export function useBatchPublish() {
             task_id: t.task_id,
             filename: t.original_filename || t.task_id
         }));
-        batchPublishQueue = queue;
         const [previews] = await Promise.all([
             Promise.all(queue.map(item => fetchDraftPreview(item))),
             readMaxConcurrent()
@@ -123,204 +128,126 @@ export function useBatchPublish() {
         batchPublishConfirmVisible.value = true;
     };
 
-    const pollPublishRecord = async (publishId) => {
-        let errorCount = 0;
-        while (true) {
-            await sleep(POLL_INTERVAL_MS);
-            try {
-                const res = await fetch('/api/publish/' + encodeURIComponent(publishId));
-                if (res.status === 404) {
-                    return { status: 'failed', reason: '发布记录不存在' };
-                }
-                if (!res.ok) {
-                    errorCount += 1;
-                    if (errorCount >= POLL_MAX_ERRORS) {
-                        return { status: 'failed', reason: '查询发布进度失败（HTTP ' + res.status + '）' };
-                    }
-                    continue;
-                }
-                errorCount = 0;
-                const data = await res.json();
-                if (data.status === 'submitted' || data.status === 'published') {
-                    return { status: 'success', bvid: data.bvid || '' };
-                }
-                if (data.status === 'failed') {
-                    return { status: 'failed', reason: data.error_message || '投稿失败' };
-                }
-                if (data.status === 'cancelled') {
-                    return { status: 'failed', reason: '已取消' };
-                }
-                // uploading / submitting：继续等
-            } catch (e) {
-                errorCount += 1;
-                if (errorCount >= POLL_MAX_ERRORS) {
-                    return { status: 'failed', reason: '查询发布进度失败：' + e.message };
-                }
-            }
-        }
+    const onBatchAutoArchiveAllChange = (value) => {
+        localStorage.setItem(AUTO_ARCHIVE_ALL_KEY, value ? '1' : '0');
     };
 
-    const runOne = async (item) => {
-        // a. 取合并后的草稿
-        let draftData;
+    // 确认后提交到后端批次队列，不再由前端串行循环
+    const startBatchPublish = async () => {
+        if (batchPublishSubmitting.value) return;
+        const taskIds = batchPublishConfirmItems.value.map(item => item.task_id);
+        if (taskIds.length === 0) return;
+
+        batchPublishSubmitting.value = true;
         try {
-            const res = await fetch('/api/publish/draft/' + encodeURIComponent(item.task_id));
-            const data = await res.json().catch(() => ({}));
-            if (!res.ok) {
-                return { status: 'failed', reason: '读取草稿失败：' + (data.detail || ('HTTP ' + res.status)) };
-            }
-            draftData = data;
-        } catch (e) {
-            return { status: 'failed', reason: '读取草稿失败：' + e.message };
-        }
-
-        // b. 无成品视频：跳过，不提交
-        if (!draftData.video || draftData.video.exists === false) {
-            return { status: 'skipped', reason: '无成品视频' };
-        }
-
-        // c. 组装提交体（草稿优先，缺省回退配置默认值）
-        const draft = draftData.draft || {};
-        const bili = draftData.bili || {};
-        const tags = Array.isArray(draft.tags)
-            ? draft.tags
-            : (Array.isArray(draft.tags_suggest) ? draft.tags_suggest : []);
-        const tid = typeof draft.tid === 'number' ? draft.tid : Number(bili.default_tid || 0);
-        const seasonId = typeof draft.season_id === 'number'
-            ? draft.season_id
-            : Number(bili.default_season_id || 0);
-        const copyright = (draft.copyright === 1 || draft.copyright === 2)
-            ? draft.copyright
-            : (bili.copyright === 1 ? 1 : 2);
-        const timing = (typeof draft.timing === 'string' && draft.timing.trim())
-            ? draft.timing.trim()
-            : null;
-        const body = {
-            task_id: item.task_id,
-            crop_id: draft.crop_id || null,
-            title: deriveTitle(draft),
-            summary: typeof draft.summary === 'string' ? draft.summary : '',
-            tags: tags.map(t => String(t).trim()).filter(Boolean).join(','),
-            tid,
-            cover_path: draftData.cover || null,
-            timing,
-            season_id: seasonId || null,
-            copyright,
-            source: typeof draft.source === 'string' ? draft.source : '',
-            auto_archive: !!draft.auto_archive,
-            force: false
-        };
-
-        // d. 提交
-        let submitData;
-        try {
-            const res = await fetch('/api/publish/submit', {
+            const res = await fetch('/api/publish/batch', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(body)
+                body: JSON.stringify({
+                    task_ids: taskIds,
+                    auto_archive_all: !!batchPublishAutoArchiveAll.value
+                })
             });
-            submitData = await res.json().catch(() => ({}));
-            if (res.status === 409) {
-                const detail = String(submitData.detail || '');
-                return {
-                    status: 'skipped',
-                    reason: detail.includes('已投稿过') ? '已投稿过' : (detail || '已投稿过')
-                };
-            }
+            const data = await res.json().catch(() => ({}));
             if (!res.ok) {
-                return { status: 'failed', reason: submitData.detail || ('HTTP ' + res.status) };
+                window.ElementPlus.ElMessage.error(data.detail || ('提交失败（HTTP ' + res.status + '）'));
+                return;
             }
+
+            localStorage.setItem(AUTO_ARCHIVE_ALL_KEY, batchPublishAutoArchiveAll.value ? '1' : '0');
+            batchPublishConfirmVisible.value = false;
+
+            const queued = Number(data.queued) || 0;
+            const skipped = Array.isArray(data.skipped) ? data.skipped : [];
+            if (queued > 0) {
+                window.ElementPlus.ElMessage.success(
+                    '已提交到后台，共 ' + queued + ' 条；可关闭页面，进度见处理中心');
+            } else if (skipped.length > 0) {
+                window.ElementPlus.ElMessage.warning('没有可提交的条目');
+            }
+
+            batchPublishSummary.queued = queued;
+            batchPublishSummary.skipped = skipped.length;
+            batchPublishSummary.problems = skipped.map(item => ({
+                filename: item.filename || item.task_id,
+                result: '跳过',
+                reason: item.reason || '不满足发布条件'
+            }));
+            if (skipped.length > 0) {
+                batchPublishSummaryVisible.value = true;
+            }
+            await fetchActiveBatch();
         } catch (e) {
-            return { status: 'failed', reason: '提交失败：' + e.message };
-        }
-        if (!submitData || !submitData.publish_id) {
-            return { status: 'failed', reason: '提交响应缺少 publish_id' };
-        }
-
-        // f. 轮询到终态
-        return await pollPublishRecord(submitData.publish_id);
-    };
-
-    const showSummary = () => {
-        const items = batchPublishItems.value;
-        const failedItems = items.filter(i => i.status === 'failed');
-        const skippedItems = items.filter(i => i.status === 'skipped');
-        batchPublishSummary.success = items.filter(i => i.status === 'success').length;
-        batchPublishSummary.failed = failedItems.length;
-        batchPublishSummary.skipped = skippedItems.length;
-        batchPublishSummary.problems = [
-            ...failedItems.map(i => ({ filename: i.filename, result: '失败', reason: i.reason || '未知原因' })),
-            ...skippedItems.map(i => ({ filename: i.filename, result: '跳过', reason: i.reason || '未知原因' }))
-        ];
-        batchPublishSummaryVisible.value = true;
-    };
-
-    // 确认后开始：严格串行，一条结束才发下一条
-    const startBatchPublish = async () => {
-        if (batchPublishRunning.value) return;
-        const queue = batchPublishQueue.slice();
-        if (queue.length === 0) return;
-
-        batchPublishConfirmVisible.value = false;
-        stopRequested = false;
-        batchPublishRunning.value = true;
-        batchPublishTotal.value = queue.length;
-        batchPublishCurrent.value = 0;
-        batchPublishCurrentName.value = '';
-        batchPublishItems.value = queue.map(item => ({
-            task_id: item.task_id,
-            filename: item.filename,
-            status: 'pending',
-            reason: '',
-            bvid: ''
-        }));
-
-        try {
-            for (let i = 0; i < queue.length; i++) {
-                if (stopRequested) {
-                    for (let j = i; j < queue.length; j++) {
-                        batchPublishItems.value[j].status = 'skipped';
-                        batchPublishItems.value[j].reason = '已手动停止';
-                    }
-                    break;
-                }
-                batchPublishCurrent.value = i + 1;
-                batchPublishCurrentName.value = queue[i].filename;
-                const entry = batchPublishItems.value[i];
-                entry.status = 'running';
-                const result = await runOne(queue[i]);
-                entry.status = result.status;
-                entry.reason = result.reason || '';
-                entry.bvid = result.bvid || '';
-            }
+            window.ElementPlus.ElMessage.error('提交失败：' + e.message);
         } finally {
-            batchPublishRunning.value = false;
-            batchPublishCurrentName.value = '';
-            showSummary();
+            batchPublishSubmitting.value = false;
         }
     };
 
-    // 停止只拦后续条目，不中断当前这条
-    const stopBatchPublish = () => {
-        if (!batchPublishRunning.value) return;
-        stopRequested = true;
-        window.ElementPlus.ElMessage.info('将停止后续条目；当前这条继续跑完（要取消请到处理中心）');
+    const fetchActiveBatch = async () => {
+        if (batchPollFetching) return;
+        batchPollFetching = true;
+        try {
+            const res = await fetch('/api/publish/batch/active');
+            if (!res.ok) return;
+            const data = await res.json().catch(() => []);
+            const list = Array.isArray(data) ? data : [];
+            activeBatch.value = list.length > 0 ? list[0] : null;
+        } catch (e) {
+            // 网络抖动保留上一次状态，下个周期再试
+        } finally {
+            batchPollFetching = false;
+        }
+    };
+
+    const stopActiveBatch = async () => {
+        const batch = activeBatch.value;
+        if (!batch || !batch.batch_id) return;
+        try {
+            const res = await fetch('/api/publish/batch/' + encodeURIComponent(batch.batch_id) + '/stop', {
+                method: 'POST'
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                window.ElementPlus.ElMessage.error(data.detail || '停止失败');
+                return;
+            }
+            window.ElementPlus.ElMessage.info('已请求停止，当前条跑完即止');
+            await fetchActiveBatch();
+        } catch (e) {
+            window.ElementPlus.ElMessage.error('停止失败: ' + e.message);
+        }
+    };
+
+    const startBatchPolling = () => {
+        if (batchPollTimer) return;
+        fetchActiveBatch();
+        batchPollTimer = setInterval(fetchActiveBatch, BATCH_POLL_INTERVAL_MS);
+    };
+
+    const stopBatchPolling = () => {
+        if (batchPollTimer) {
+            clearInterval(batchPollTimer);
+            batchPollTimer = null;
+        }
     };
 
     return {
         batchPublishConfirmVisible,
         batchPublishConfirmItems,
         batchPublishMaxConcurrent,
-        batchPublishRunning,
-        batchPublishTotal,
-        batchPublishCurrent,
-        batchPublishCurrentName,
-        batchPublishItems,
-        batchPublishStatusText,
+        batchPublishSubmitting,
+        batchPublishAutoArchiveAll,
+        activeBatch,
+        batchProgressText,
         batchPublishSummaryVisible,
         batchPublishSummary,
         prepareBatchPublish,
+        onBatchAutoArchiveAllChange,
         startBatchPublish,
-        stopBatchPublish
+        fetchActiveBatch,
+        stopActiveBatch,
+        startBatchPolling,
+        stopBatchPolling
     };
 }
