@@ -594,4 +594,7 @@ const app = window.Vue.createApp({
 });
 
 app.use(window.ElementPlus);
+// 子组件模板（upload-tab.html 等）里要用的组件必须全局注册：
+// createApp({ components }) 只是根组件的局部注册，不会传给子组件。
+app.component('ProgressCard', ProgressCard);
 app.mount('#app');
