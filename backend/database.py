@@ -29,6 +29,17 @@ async def init_db():
         columns = {row[1] for row in result.fetchall()}
         if "archived_at" not in columns:
             await conn.execute(text("ALTER TABLE tasks ADD COLUMN archived_at DATETIME"))
+        # publishes 队列列迁移（同上：缺列才 ALTER，重复执行幂等）
+        result = await conn.execute(text("PRAGMA table_info(publishes)"))
+        publish_columns = {row[1] for row in result.fetchall()}
+        for column, column_sql in (
+            ("batch_id", "ALTER TABLE publishes ADD COLUMN batch_id VARCHAR"),
+            ("batch_seq", "ALTER TABLE publishes ADD COLUMN batch_seq INTEGER"),
+            ("copyright", "ALTER TABLE publishes ADD COLUMN copyright INTEGER"),
+            ("source", "ALTER TABLE publishes ADD COLUMN source VARCHAR"),
+        ):
+            if column not in publish_columns:
+                await conn.execute(text(column_sql))
 
 async def get_task(task_id: str) -> TaskDB | None:
     async with AsyncSessionLocal() as session:

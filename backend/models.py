@@ -103,12 +103,33 @@ class PublishRecord(Base):
     cover_path = Column(String, nullable=True)
     timing = Column(DateTime, nullable=True)       # 空 = 立即发布
     season_id = Column(Integer, nullable=True)     # 合集
-    status = Column(String, default="draft")       # draft/uploading/submitting/submitted/published/failed
+    status = Column(String, default="draft")       # draft/pending/uploading/submitting/submitted/published/failed/cancelled
     progress = Column(Integer, default=0)          # 0-100，上传/提交进度
     bvid = Column(String, nullable=True)
     aid = Column(Integer, nullable=True)
     cid = Column(Integer, nullable=True)
     error_message = Column(String, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    # 发布批次（docs/publish-queue-plan.md 3.2 / 3.3）：单条发布为 NULL
+    batch_id = Column(String, nullable=True)
+    batch_seq = Column(Integer, nullable=True)
+    # 草稿快照里 run_publish 需要的两个字段（submit 时直接传参，队列必须落库）
+    copyright = Column(Integer, nullable=True)
+    source = Column(String, nullable=True)
+
+
+# ==================== 发布批次模型（docs/publish-queue-plan.md 3.1） ====================
+
+class PublishBatch(Base):
+    """一次批量发布：status = queued / running / stopped / done。"""
+    __tablename__ = "publish_batches"
+
+    batch_id = Column(String, primary_key=True)
+    status = Column(String, default="queued")
+    total = Column(Integer, default=0)
+    stop_requested = Column(Boolean, default=False)
+    auto_archive_all = Column(Boolean, default=False)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 

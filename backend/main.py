@@ -9,6 +9,7 @@ from backend.api import router as api_router
 from backend.database import init_db
 from backend.config import backend_config
 from backend.tasks import consumer_loop
+from backend.publishing.queue_worker import publish_queue_loop, recover_publish_queue
 
 
 def _ensure_utf8_console():
@@ -33,19 +34,25 @@ async def lifespan(app: FastAPI):
     await init_db()
     backend_config.LOG_DIR.mkdir(parents=True, exist_ok=True)
     backend_config.UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    # 发布队列重启恢复必须在 worker 启动之前：先把上次中断的记录标失败、queued 批次翻 running
+    await recover_publish_queue()
     
-    # 启动后台消费者
+    # 启动后台消费者 + 发布队列 worker
     consumer_task = asyncio.create_task(consumer_loop())
     app.state.consumer_task = consumer_task
+    publish_queue_task = asyncio.create_task(publish_queue_loop())
+    app.state.publish_queue_task = publish_queue_task
     
     yield
     
-    # 关闭时：取消消费者
+    # 关闭时：取消消费者与发布队列 worker
     consumer_task.cancel()
-    try:
-        await consumer_task
-    except asyncio.CancelledError:
-        pass
+    publish_queue_task.cancel()
+    for task in (consumer_task, publish_queue_task):
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
 
 app = FastAPI(title="Video Subtitle Flow API", lifespan=lifespan)
 

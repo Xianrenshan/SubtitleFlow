@@ -22,7 +22,7 @@ from sqlalchemy import select
 
 from backend.config import config_manager
 from backend.database import AsyncSessionLocal, get_crop, get_crops, get_task
-from backend.models import PublishDraft, PublishRecord, TaskDB
+from backend.models import PublishBatch, PublishDraft, PublishRecord, TaskDB
 from backend.publishing import client
 from backend.publishing.draft import (
     SUMMARY_MAX_CHARS,
@@ -92,6 +92,8 @@ def _publish_to_dict(record: PublishRecord) -> dict:
         "cid": record.cid,
         "timing": record.timing.isoformat() if record.timing else None,
         "season_id": record.season_id,
+        "batch_id": record.batch_id,
+        "batch_seq": record.batch_seq,
         "error_message": record.error_message,
         "created_at": record.created_at.isoformat() if record.created_at else None,
         "updated_at": record.updated_at.isoformat() if record.updated_at else None,
@@ -478,11 +480,11 @@ async def list_publishes_by_task(task_id: str):
 
 @router.get("/publish/active")
 async def list_active_publishes():
-    """正在投稿的记录（uploading / submitting），供处理中心合并显示与取消。"""
+    """进行中的发布记录（pending / uploading / submitting），供处理中心合并显示与取消。"""
     async with AsyncSessionLocal() as session:
         result = await session.execute(
             select(PublishRecord)
-            .where(PublishRecord.status.in_(("uploading", "submitting")))
+            .where(PublishRecord.status.in_(("pending", "uploading", "submitting")))
             .order_by(PublishRecord.created_at.desc())
         )
         records = list(result.scalars().all())
@@ -503,11 +505,270 @@ async def list_active_publishes():
             "task_id": record.task_id,
             "task_title": task.original_filename if task else None,
             "title": record.title,
-            "progress": record.progress,
+            "progress": 0 if record.status == "pending" else record.progress,
             "status": record.status,
             "bvid": record.bvid,
+            "batch_id": record.batch_id,
         })
     return items
+
+
+# ==================== 发布批次队列（docs/publish-queue-plan.md 第 6 节） ====================
+
+class PublishBatchRequest(BaseModel):
+    task_ids: list[str]
+    auto_archive_all: bool = False
+
+
+async def _prepare_batch_item(task_id: str) -> tuple[dict | None, str | None]:
+    """读任务 + 合并草稿，组装一条 pending 发布记录的草稿快照。
+
+    返回 (快照, 跳过原因)：任一不满足条件都返回 (None, reason)，不建记录。
+    """
+    task = await get_task(task_id)
+    if task is None:
+        return None, "任务不存在"
+    if task.status != "success":
+        return None, f"任务状态不是成功（{task.status}）"
+    if task.archived_at is not None:
+        return None, ARCHIVED_MESSAGE
+
+    source_name = task.original_filename or task.input_video_path or ""
+    draft_path = publish_json_path(task_id, source_name)
+    json_draft, _errors = None, []
+    if draft_path.is_file():
+        try:
+            json_draft, _errors = parse_publish_json(draft_path.read_text(encoding="utf-8"))
+        except OSError:
+            json_draft = None
+    saved = await _get_saved_draft(task_id)
+    draft = _merge_draft(json_draft, saved) or {}
+
+    title = draft.get("title")
+    if not isinstance(title, str) or not title.strip():
+        titles = draft.get("titles")
+        if isinstance(titles, list) and titles and isinstance(titles[0], str):
+            title = titles[0]
+    title = title.strip() if isinstance(title, str) else ""
+    if not title:
+        return None, "标题为空"
+
+    crop_id = draft.get("crop_id") or None
+    if crop_id:
+        crop = await get_crop(crop_id)
+        if not crop or crop.task_id != task_id:
+            return None, "裁剪版本不存在"
+        if crop.status != "success" or not crop.output_path:
+            return None, "裁剪版本尚未完成"
+        video_path = crop.output_path
+    else:
+        video_path = task.output_video_path
+    if not video_path or not Path(video_path).is_file():
+        return None, "无成品视频"
+
+    bili = _bili_section()
+    tags_raw = draft.get("tags")
+    if not isinstance(tags_raw, list):
+        tags_raw = draft.get("tags_suggest") if isinstance(draft.get("tags_suggest"), list) else []
+    tags = ",".join(str(tag).strip() for tag in tags_raw
+                    if isinstance(tag, str) and tag.strip())
+
+    tid = parse_positive_int(draft.get("tid")) or parse_positive_int(bili.get("default_tid"))
+    if "season_id" in draft:
+        season_id = parse_positive_int(draft.get("season_id"))
+    else:
+        season_id = parse_positive_int(bili.get("default_season_id"))
+
+    copyright_value = draft.get("copyright")
+    if copyright_value not in (1, 2):
+        copyright_value = bili_copyright()
+
+    source = draft.get("source")
+    source = source.strip() if isinstance(source, str) else ""
+    if not source:
+        source = client.youtube_source_url(source_name) or ""
+    if copyright_value == 2 and not source:
+        return None, "文件名里找不到 11 位视频 ID，无法生成转载来源"
+
+    timing = None
+    raw_timing = draft.get("timing")
+    if isinstance(raw_timing, str) and raw_timing.strip():
+        try:
+            parsed = datetime.strptime(raw_timing.strip(), "%Y-%m-%d %H:%M:%S")
+        except ValueError:
+            return None, "timing 必须是合法的 YYYY-MM-DD HH:mm:ss"
+        try:
+            timing = validate_timing(parsed)
+        except HTTPException as exc:
+            return None, str(exc.detail)
+
+    summary = draft.get("summary")
+    return {
+        "task_id": task_id,
+        "crop_id": crop_id,
+        "video_path": str(Path(video_path).resolve()),
+        "title": title,
+        "summary": summary if isinstance(summary, str) else None,
+        "tags": tags,
+        "tid": tid,
+        "cover_path": task.cover_path,
+        "timing": timing,
+        "season_id": season_id,
+        "copyright": copyright_value,
+        "source": source,
+    }, None
+
+
+def _batch_to_dict(batch: PublishBatch) -> dict:
+    return {
+        "batch_id": batch.batch_id,
+        "status": batch.status,
+        "total": batch.total,
+        "stop_requested": bool(batch.stop_requested),
+        "auto_archive_all": bool(batch.auto_archive_all),
+        "created_at": batch.created_at.isoformat() if batch.created_at else None,
+        "updated_at": batch.updated_at.isoformat() if batch.updated_at else None,
+    }
+
+
+async def _batch_items_map(batch_ids: list[str]) -> dict[str, list[dict]]:
+    if not batch_ids:
+        return {}
+    async with AsyncSessionLocal() as session:
+        result = await session.execute(
+            select(PublishRecord)
+            .where(PublishRecord.batch_id.in_(batch_ids))
+            .order_by(PublishRecord.batch_seq.asc())
+        )
+        records = list(result.scalars().all())
+        task_ids = {record.task_id for record in records}
+        tasks: dict[str, TaskDB] = {}
+        if task_ids:
+            task_res = await session.execute(
+                select(TaskDB).where(TaskDB.task_id.in_(task_ids)))
+            tasks = {task.task_id: task for task in task_res.scalars().all()}
+
+    grouped: dict[str, list[dict]] = {bid: [] for bid in batch_ids}
+    for record in records:
+        task = tasks.get(record.task_id)
+        grouped.setdefault(record.batch_id, []).append({
+            "publish_id": record.publish_id,
+            "task_id": record.task_id,
+            "batch_seq": record.batch_seq,
+            "filename": task.original_filename if task else None,
+            "title": record.title,
+            "crop_id": record.crop_id,
+            "status": record.status,
+            "progress": 0 if record.status == "pending" else record.progress,
+            "bvid": record.bvid,
+            "error_message": record.error_message,
+        })
+    return grouped
+
+
+@router.post("/publish/batch")
+async def create_publish_batch(req: PublishBatchRequest):
+    """批量发布入队：逐条读草稿建 pending 快照，合规的进队列，不合规的进 skipped。"""
+    batch_id = str(uuid.uuid4())
+    queued_items: list[dict] = []
+    skipped: list[dict] = []
+    for task_id in req.task_ids:
+        payload, reason = await _prepare_batch_item(task_id)
+        if payload is None:
+            task = await get_task(task_id)
+            skipped.append({
+                "task_id": task_id,
+                "filename": task.original_filename if task else None,
+                "reason": reason or "不满足发布条件",
+            })
+            continue
+        queued_items.append(payload)
+
+    now = datetime.utcnow()
+    async with AsyncSessionLocal() as session:
+        batch = PublishBatch(
+            batch_id=batch_id,
+            status="running" if queued_items else "done",
+            total=len(queued_items),
+            stop_requested=False,
+            auto_archive_all=bool(req.auto_archive_all),
+            created_at=now,
+            updated_at=now,
+        )
+        session.add(batch)
+        for seq, item in enumerate(queued_items, 1):
+            session.add(PublishRecord(
+                publish_id=str(uuid.uuid4()),
+                task_id=item["task_id"],
+                crop_id=item["crop_id"],
+                video_path=item["video_path"],
+                title=item["title"],
+                summary=item["summary"],
+                tags=item["tags"],
+                tid=item["tid"],
+                cover_path=item["cover_path"],
+                timing=item["timing"],
+                season_id=item["season_id"],
+                status="pending",
+                progress=0,
+                batch_id=batch_id,
+                batch_seq=seq,
+                copyright=item["copyright"],
+                source=item["source"],
+            ))
+        await session.commit()
+
+    return {
+        "batch_id": batch_id,
+        "queued": len(queued_items),
+        "total": len(req.task_ids),
+        "skipped": skipped,
+    }
+
+
+@router.get("/publish/batch/active")
+async def list_active_publish_batches():
+    """当前 running / queued 的批次（含明细）。"""
+    async with AsyncSessionLocal() as session:
+        result = await session.execute(
+            select(PublishBatch)
+            .where(PublishBatch.status.in_(("running", "queued")))
+            .order_by(PublishBatch.created_at.asc())
+        )
+        batches = list(result.scalars().all())
+    items_map = await _batch_items_map([batch.batch_id for batch in batches])
+    return [
+        {**_batch_to_dict(batch), "items": items_map.get(batch.batch_id, [])}
+        for batch in batches
+    ]
+
+
+@router.get("/publish/batch/{batch_id}")
+async def get_publish_batch(batch_id: str):
+    """批次信息 + 明细。"""
+    async with AsyncSessionLocal() as session:
+        result = await session.execute(
+            select(PublishBatch).where(PublishBatch.batch_id == batch_id))
+        batch = result.scalar_one_or_none()
+    if batch is None:
+        raise HTTPException(404, "发布批次不存在")
+    items_map = await _batch_items_map([batch.batch_id])
+    return {**_batch_to_dict(batch), "items": items_map.get(batch.batch_id, [])}
+
+
+@router.post("/publish/batch/{batch_id}/stop")
+async def stop_publish_batch(batch_id: str):
+    """请求停止批次：worker 在条目之间检查，当前条不打断。"""
+    async with AsyncSessionLocal() as session:
+        result = await session.execute(
+            select(PublishBatch).where(PublishBatch.batch_id == batch_id))
+        batch = result.scalar_one_or_none()
+        if batch is None:
+            raise HTTPException(404, "发布批次不存在")
+        batch.stop_requested = True
+        batch.updated_at = datetime.utcnow()
+        await session.commit()
+    return {"batch_id": batch_id, "stop_requested": True}
 
 
 @router.post("/publish/submit")
