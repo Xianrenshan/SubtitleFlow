@@ -23,7 +23,8 @@
     </progress-card>
   </div>
 
-  <div class="glass-card" v-if="!task">
+  <!-- 与流水线一致：有发布在跑时整页只留发布圆环，上传区让位（发布结束自动回来） -->
+  <div class="glass-card" v-if="!task && activePublishTasks.length === 0">
     <el-upload class="upload-zone" drag :auto-upload="false" :on-change="onFileChange" accept="video/*,.mkv,.avi,.mov,.flv,.ts" :limit="0" multiple v-model:file-list="fileList">
       <div style="font-size: 32px; margin-bottom: 12px;">📁</div>
       <div style="font-size: 16px; font-weight: 600; margin-bottom: 8px;">拖拽视频文件到此处</div>
