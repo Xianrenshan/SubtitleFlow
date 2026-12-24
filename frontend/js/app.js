@@ -74,6 +74,29 @@ const PublishDialog = defineAsyncComponent(async () => {
     };
 });
 
+let progressCardUid = 0;
+
+const ProgressCard = defineAsyncComponent(async () => {
+    const html = await fetch('./templates/progress-card.html').then(r => r.text());
+    return {
+        template: html,
+        props: {
+            percent: { type: Number, default: 0 },
+            statusText: { type: String, default: '' },
+            title: { type: String, default: '' },
+            subtitle: { type: String, default: '' },
+            badge: { type: String, default: '' },
+            state: { type: String, default: 'normal' },
+            extra: { type: String, default: '' }
+        },
+        emits: ['badge-click'],
+        setup() {
+            const uid = ++progressCardUid;
+            return { uid };
+        }
+    };
+});
+
 /* ==================== 2. 主 App 创建与挂载 ==================== */
 
 const app = window.Vue.createApp({
@@ -82,7 +105,8 @@ const app = window.Vue.createApp({
         HistoryTab,
         ConfigTab,
         CropDialog,
-        PublishDialog
+        PublishDialog,
+        ProgressCard
     },
     setup() {
         const activeTab = ref('main');

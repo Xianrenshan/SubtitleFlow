@@ -99,29 +99,19 @@
         </div>
       </div>
       <div v-if="task.status === 'processing' || task.status === 'pending' || task.status === 'uploading'" class="dashboard">
-        <div class="progress-ring" style="position: relative;">
-          <el-progress type="circle" :percentage="Math.round(task.step_progress || 0)" :stroke-width="12" :width="180" color="url(#gradient)">
-            <template #default>
-              <div class="progress-center">
-                <div class="progress-percent">{{ Math.round(task.step_progress || 0) }}%</div>
-                <div class="progress-step-name">{{ task.current_step || '准备中' }}</div>
-                <div v-if="skippedWhisper" style="font-size: 12px; color: var(--success); margin-top: 4px;">已沿用已有字幕，跳过语音识别</div>
-              </div>
-            </template>
-          </el-progress>
-          <!-- 右上角批次标签 -->
-          <div v-if="totalBatchCount > 0" style="position: absolute; top: -10px; right: -10px; background: var(--accent-cyan); color: white; border-radius: 12px; padding: 2px 10px; font-size: 12px; font-weight: bold; cursor: pointer; box-shadow: 0 2px 8px rgba(0,0,0,0.2);" @click="batchDialogVisible = true">
-            [{{ currentBatchIndex }}/{{ totalBatchCount }}]
-          </div>
-          <svg width="0" height="0">
-            <defs>
-              <linearGradient id="gradient" x1="0%" y1="0%" x2="100%" y2="0%">
-                <stop offset="0%" stop-color="#06b6d4" />
-                <stop offset="100%" stop-color="#3b82f6" />
-              </linearGradient>
-            </defs>
-          </svg>
-        </div>
+        <progress-card
+          :percent="Math.round(task.step_progress || 0)"
+          :status-text="task.current_step || '准备中'"
+          :title="task.task_id"
+          :badge="totalBatchCount > 0 ? currentBatchIndex + '/' + totalBatchCount : ''"
+          :extra="skippedWhisper ? '已沿用已有字幕，跳过语音识别' : ''"
+          @badge-click="batchDialogVisible = true">
+          <template #actions>
+            <el-popconfirm title="确定停止当前任务？已产出的中间文件会保留，之后可重新制作" @confirm="stopBatchTask(task.task_id)">
+              <template #reference> <el-button type="danger" plain>⏹ 停止任务</el-button> </template>
+            </el-popconfirm>
+          </template>
+        </progress-card>
         <div class="time-cards">
           <div class="time-card">
             <div class="label">已用时间</div>
@@ -131,11 +121,6 @@
             <div class="label">预计剩余</div>
             <div class="value">{{ etaSec != null && etaSec > 0 ? formatTime(etaSec) : '--:--' }}</div>
           </div>
-        </div>
-        <div v-if="task.status === 'processing' || task.status === 'pending' || task.status === 'uploading'" style="text-align: center; margin-top: 16px;">
-          <el-popconfirm title="确定停止当前任务？已产出的中间文件会保留，之后可重新制作" @confirm="stopBatchTask(task.task_id)">
-            <template #reference> <el-button type="danger" plain>⏹ 停止任务</el-button> </template>
-          </el-popconfirm>
         </div>
       </div>
     </div>
