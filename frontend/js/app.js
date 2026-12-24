@@ -266,10 +266,40 @@ const app = window.Vue.createApp({
 
         /* ========== 处理中心活跃发布（D3）：与流水线活跃轮询并行、互不阻塞 ========== */
         const activePublishTasks = ref([]);   // /api/publish/active 原样记录
+        const batchDetailVisible = ref(false);
         let activePublishTimer = null;
         let activePublishFetching = false;
         // 取消后先展示「已取消」再移出：本地保留一小段时间，避免下一次轮询立刻抹掉
         let cancelledPublishCards = [];
+
+        // /api/publish/active 不含批次序号与总数：用批次轮询结果补齐，供单卡角标使用
+        const enrichWithBatchInfo = (list) => {
+            const batch = batchPublishModule.activeBatch.value;
+            if (!batch || !Array.isArray(batch.items)) return list;
+            const total = Number(batch.total) || batch.items.length;
+            const byPublishId = new Map(batch.items.map(item => [item.publish_id, item]));
+            return list.map(p => {
+                const item = byPublishId.get(p.publish_id);
+                if (!item) return p;
+                return {
+                    ...p,
+                    batch_seq: item.batch_seq,
+                    total,
+                    bvid: p.bvid || item.bvid,
+                    error_message: p.error_message || item.error_message
+                };
+            });
+        };
+
+        const batchDetailItems = computed(() => {
+            const batch = batchPublishModule.activeBatch.value;
+            if (batch) return Array.isArray(batch.items) ? batch.items : [];
+            return activePublishTasks.value;
+        });
+
+        watch(batchPublishModule.activeBatch, () => {
+            activePublishTasks.value = enrichWithBatchInfo(activePublishTasks.value);
+        });
 
         const fetchActivePublishes = async () => {
             if (activePublishFetching) return;
@@ -286,7 +316,7 @@ const app = window.Vue.createApp({
                 for (const c of cancelledPublishCards) {
                     if (!serverIds.has(c.publish.publish_id)) merged.push(c.publish);
                 }
-                activePublishTasks.value = merged;
+                activePublishTasks.value = enrichWithBatchInfo(merged);
             } catch (e) {
                 // 任一失败不影响另一个：保留上一次结果，流水线轮询照常
             } finally {
@@ -360,6 +390,7 @@ const app = window.Vue.createApp({
                 const dispatched = data.dispatched || [];
                 const rejected = data.rejected || [];
                 if (dispatched.length > 0) {
+                    if (historyModule.clearSelection) historyModule.clearSelection();
                     // 凭执行组号拉回整组（含已结束成员，N 不缩水），切主页复用现有大卡进度 UI
                     task.value = null;
                     await uploadModule.loadRunGroup(data.run_group_id);
@@ -374,8 +405,7 @@ const app = window.Vue.createApp({
                 } else {
                     window.ElementPlus.ElMessage.error('没有任务被派活：' + describeRejected(rejected));
                 }
-                // 勾选使命已完成（入队的翻活跃、被拒的留在原地），出清避免残留
-                if (historyModule.clearSelection) historyModule.clearSelection();
+                // 被拒的留在原地
                 fetchHistory();
             } catch (e) {
                 window.ElementPlus.ElMessage.error('派活失败: ' + e.message);
@@ -410,6 +440,8 @@ const app = window.Vue.createApp({
             openBatchPublish,
             canBatchPublish,
             activePublishTasks,
+            batchDetailVisible,
+            batchDetailItems,
             publishPercent,
             publishStageText,
             cancelActivePublish,

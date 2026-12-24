@@ -1,35 +1,26 @@
 <div>
-  <!-- 活跃发布（来自 /api/publish/active）：与流水线任务同形态卡片，圆盘取 publish.progress -->
+  <!-- 活跃发布（来自 /api/publish/active）：单卡 + 批次角标，复用 progress-card -->
   <div v-if="activePublishTasks && activePublishTasks.length > 0" class="glass-card" style="margin-bottom: 16px;">
     <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; flex-wrap: wrap; gap: 8px;">
       <strong style="font-size: 14px;">📤 正在发布（{{ activePublishTasks.length }}）</strong>
       <span style="font-size: 12px; color: var(--text-secondary);">上传中可取消；已提交请去 B 站删除</span>
     </div>
-    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px;">
-      <div v-for="p in activePublishTasks" :key="p.publish_id"
-           style="border: 1px solid var(--border); border-radius: var(--radius-md); padding: 16px; text-align: center; background: var(--bg-secondary);">
-        <div class="progress-ring" style="margin: 0 auto;">
-          <el-progress type="circle" :percentage="p.status === 'cancelled' ? 100 : publishPercent(p)"
-                       :stroke-width="12" :width="180" :status="p.status === 'cancelled' ? 'warning' : undefined">
-            <template #default>
-              <div class="progress-center">
-                <div class="progress-percent">{{ p.status === 'cancelled' ? '已取消' : publishPercent(p) + '%' }}</div>
-                <div class="progress-step-name">{{ publishStageText(p.status) }}</div>
-              </div>
-            </template>
-          </el-progress>
-        </div>
-        <div style="margin-top: 12px; font-weight: 600; font-size: 13px; word-break: break-word;">{{ p.title || p.task_title || p.task_id }}</div>
-        <div style="margin-top: 4px; font-size: 12px; color: var(--text-secondary); word-break: break-all;">{{ p.task_title || p.task_id }}</div>
-        <div style="margin-top: 12px;">
-          <el-tooltip v-if="p.status === 'submitting'" content="已提交，请去 B 站删除" placement="top">
-            <span><el-button type="danger" plain disabled>⏹ 取消发布</el-button></span>
-          </el-tooltip>
-          <el-button v-else-if="p.status === 'uploading'" type="danger" plain @click="cancelActivePublish(p)">⏹ 取消发布</el-button>
-          <el-tag v-else-if="p.status === 'cancelled'" type="info" size="small">已取消</el-tag>
-        </div>
-      </div>
-    </div>
+    <progress-card
+      :percent="activePublishTasks[0].status === 'cancelled' ? 100 : publishPercent(activePublishTasks[0])"
+      :status-text="publishStageText(activePublishTasks[0].status)"
+      :title="activePublishTasks[0].title || activePublishTasks[0].task_title"
+      :subtitle="activePublishTasks[0].task_id"
+      :badge="activePublishTasks[0].batch_id ? (activePublishTasks[0].batch_seq + '/' + activePublishTasks[0].total) : ''"
+      :state="activePublishTasks[0].status === 'cancelled' ? 'warning' : 'normal'"
+      @badge-click="batchDetailVisible = true">
+      <template #actions>
+        <el-tooltip v-if="activePublishTasks[0].status === 'submitting'" content="已提交，请去 B 站删除" placement="top">
+          <span><el-button type="danger" plain disabled>⏹ 取消发布</el-button></span>
+        </el-tooltip>
+        <el-button v-else-if="activePublishTasks[0].status === 'uploading'" type="danger" plain @click="cancelActivePublish(activePublishTasks[0])">⏹ 取消发布</el-button>
+        <el-tag v-else-if="activePublishTasks[0].status === 'cancelled'" type="info" size="small">已取消</el-tag>
+      </template>
+    </progress-card>
   </div>
 
   <div class="glass-card" v-if="!task">
@@ -102,7 +93,6 @@
         <progress-card
           :percent="Math.round(task.step_progress || 0)"
           :status-text="task.current_step || '准备中'"
-          :title="task.task_id"
           :badge="totalBatchCount > 0 ? currentBatchIndex + '/' + totalBatchCount : ''"
           :extra="skippedWhisper ? '已沿用已有字幕，跳过语音识别' : ''"
           @badge-click="batchDialogVisible = true">
@@ -209,6 +199,32 @@
     </div>
     <template #footer>
       <el-button @click="batchDialogVisible = false">关闭</el-button>
+    </template>
+  </el-dialog>
+
+  <!-- 本批发布明细弹窗 -->
+  <el-dialog v-model="batchDetailVisible" title="📤 本批发布明细" width="760px">
+    <el-table :data="batchDetailItems" size="small" style="width: 100%;" max-height="420" empty-text="暂无明细">
+      <el-table-column type="index" label="序号" width="60" />
+      <el-table-column label="任务名" min-width="200" show-overflow-tooltip>
+        <template #default="{ row }">{{ row.filename || row.task_title || row.title || row.task_id }}</template>
+      </el-table-column>
+      <el-table-column label="状态" width="110">
+        <template #default="{ row }">{{ publishStageText(row.status) }}</template>
+      </el-table-column>
+      <el-table-column label="进度" width="90">
+        <template #default="{ row }">{{ row.status === 'cancelled' ? 100 : publishPercent(row) }}%</template>
+      </el-table-column>
+      <el-table-column label="BV 号或错误信息" min-width="180" show-overflow-tooltip>
+        <template #default="{ row }">
+          <span v-if="row.bvid">{{ row.bvid }}</span>
+          <span v-else-if="row.error_message" style="color: var(--danger);">{{ row.error_message }}</span>
+          <span v-else style="color: var(--text-secondary);">—</span>
+        </template>
+      </el-table-column>
+    </el-table>
+    <template #footer>
+      <el-button @click="batchDetailVisible = false">关闭</el-button>
     </template>
   </el-dialog>
 </div>
