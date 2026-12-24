@@ -80,21 +80,19 @@ let progressCardUid = 0;
 // 排查不到原因。这里模板只有 30 行，内联最稳。
 const ProgressCard = {
         template: `
-<div class="progress-card" style="position: relative; text-align: center;">
-  <div style="position: relative; width: 180px; height: 180px; margin: 0 auto;">
-    <div class="progress-ring">
-      <el-progress type="circle" :percentage="percent" :width="180" :stroke-width="12"
-                   :color="'url(#gradient-' + uid + ')'"
-                   :status="state === 'warning' ? 'warning' : undefined">
-        <template #default>
-          <div class="progress-center">
-            <div class="progress-percent">{{ percent }}%</div>
-            <div class="progress-step-name">{{ statusText }}</div>
-            <div v-if="extra" style="font-size: 12px; color: var(--success); margin-top: 4px;">{{ extra }}</div>
-          </div>
-        </template>
-      </el-progress>
-    </div>
+<div style="text-align: center;">
+  <div class="progress-ring" style="position: relative; display: inline-block;">
+    <el-progress type="circle" :percentage="percent" :width="180" :stroke-width="12"
+                 :color="'url(#gradient-' + uid + ')'"
+                 :status="state === 'warning' ? 'warning' : undefined">
+      <template #default>
+        <div class="progress-center">
+          <div class="progress-percent">{{ percent }}%</div>
+          <div class="progress-step-name">{{ statusText }}</div>
+          <div v-if="extra" style="font-size: 12px; color: var(--success); margin-top: 4px;">{{ extra }}</div>
+        </div>
+      </template>
+    </el-progress>
     <div v-if="badge" style="position: absolute; top: -10px; right: -10px; background: var(--accent-cyan); color: white; border-radius: 12px; padding: 2px 10px; font-size: 12px; font-weight: bold; cursor: pointer; box-shadow: 0 2px 8px rgba(0,0,0,0.2);"
          @click="$emit('badge-click')">[{{ badge }}]</div>
     <svg width="0" height="0">
